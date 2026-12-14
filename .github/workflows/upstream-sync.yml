@@ -38,6 +38,9 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
+          # Optional: set a GATE_TOKEN secret (PAT with repo + workflow scope) to push
+          # upstream syncs that touch .github/workflows and to have CI run on sync PRs.
+          token: ${{ secrets.GATE_TOKEN || github.token }}
 
       - name: Configure git and upstream remote
         run: |
@@ -50,9 +53,10 @@ jobs:
 
       - name: Open or update approval PR
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.GATE_TOKEN || github.token }}
           GH_REPO: ${{ github.repository }}
           FORCE: ${{ inputs.force }}
+          HAS_GATE_TOKEN: ${{ secrets.GATE_TOKEN != '' }}
         run: |
           set -euo pipefail
           UPSTREAM_SHA="$(git rev-parse "upstream/${UPSTREAM_BRANCH}")"
@@ -66,6 +70,7 @@ jobs:
 
           gh label create "upstream-sync" --color "1D76DB" --description "Upstream sync approval gate" --force >/dev/null 2>&1 || true
           gh label create "upstream-sync-conflict" --color "D93F0B" --description "Upstream sync merge conflict" --force >/dev/null 2>&1 || true
+          gh label create "upstream-sync-local" --color "FBCA04" --description "Upstream sync to finish with the local gate" --force >/dev/null 2>&1 || true
 
           open_prs() {
             gh pr list --state open --label upstream-sync --limit 100 --json number,headRefName
@@ -112,6 +117,51 @@ jobs:
             gh pr comment "$num" --body "Superseded by upstream \`${SHORT}\`; the gate will open a newer sync PR." || true
             gh pr close "$num" || true
           done
+
+          # GITHUB_TOKEN cannot push commits that change workflow files. Without an
+          # optional GATE_TOKEN PAT, hand this update to the local gate via an issue.
+          WORKFLOW_CHANGES="$(git diff --name-only "${MAIN_SHA}..${UPSTREAM_SHA}" -- .github/workflows || true)"
+          if [ -n "$WORKFLOW_CHANGES" ] && [ "$HAS_GATE_TOKEN" != "true" ]; then
+            echo "Upstream ${SHORT} changes workflow files; GITHUB_TOKEN cannot push it. Opening local-gate issue."
+            if [ -n "$OPEN_FOR_BRANCH" ]; then
+              gh pr close "$OPEN_FOR_BRANCH" || true
+            fi
+            EXISTING_ISSUE="$(gh issue list --state open --label upstream-sync-local --limit 100 --json number,title \
+              | jq -r --arg s "$SHORT" '.[] | select(.title | contains($s)) | .number' | head -n 1)"
+            if [ -z "$EXISTING_ISSUE" ]; then
+              cat > /tmp/local-gate-issue.md <<EOF
+          ## Upstream \`${SHORT}\` precisa do gate local
+
+          O upstream \`${UPSTREAM_REPO}@${UPSTREAM_BRANCH}\` (\`${UPSTREAM_SHA}\`) altera arquivos em \`.github/workflows\`, e o token automatico do GitHub nao pode enviar commits com mudancas de workflow. Use o gate local para revisar e aprovar:
+
+          1. \`powershell -File tools/oceandrive/gate.ps1 prepare\`
+          2. Revise o diff (\`git diff origin/main..HEAD\`) e os testes.
+          3. Se aprovar: \`powershell -File tools/oceandrive/gate.ps1 approve\` (push para \`main\`, dispara o Release).
+          4. Se reprovar: \`powershell -File tools/oceandrive/gate.ps1 reject\`.
+
+          (Opcional: cadastre um secret \`GATE_TOKEN\` com um PAT que tenha permissao de workflow para o gate abrir PR tambem nesses casos.)
+
+          **Arquivos de workflow alterados:**
+          \`\`\`
+          ${WORKFLOW_CHANGES}
+          \`\`\`
+
+          **Commits novos do upstream (${NEW_COUNT}):**
+          \`\`\`
+          ${NEW_COMMITS}
+          \`\`\`
+
+          Compare: https://github.com/${UPSTREAM_REPO}/compare/${BASE}...${UPSTREAM_SHA}
+          EOF
+              gh issue create --title "[upstream-sync] Gate local necessario: ${SHORT}" --label upstream-sync-local --body-file /tmp/local-gate-issue.md
+            fi
+            {
+              echo "### Upstream sync gate"
+              echo ""
+              echo "\`${SHORT}\` altera \`.github/workflows\`; issue aberta para o gate local."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
 
           # Build the merge candidate on a sync branch.
           git checkout -B "$BRANCH" "$MAIN_SHA"
