@@ -37,7 +37,8 @@ import okhttp3.Response;
 public class AppUpdater {
 
     private static final String TAG = "AppUpdater";
-    private static final String GITHUB_REPO = "yash-srivastava/Overdrive-release";
+    // Oceandrive fork: app updates come from this fork's own releases.
+    private static final String GITHUB_REPO = "johnnykennedycr/Oceandrive";
     private static final String PREFS_NAME = "app_updater";
     // LEGACY (pre-channel) baseline key/file. Still read once by
     // migrateAlphaBaseline() to seed the per-channel "alpha" slot, then unused.
