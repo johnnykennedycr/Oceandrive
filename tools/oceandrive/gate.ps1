@@ -51,8 +51,9 @@ function Get-SyncBranches {
 
 function Show-GatePrs {
     try {
-        $lines = & gh pr list -R $ForkRepo --label upstream-sync --state all --limit 10 --json number,state,title,url --jq '.[] | "#\(.number) [\(.state)] \(.title) - \(.url)"' 2>$null
-        if ($LASTEXITCODE -eq 0 -and $lines) { $lines | ForEach-Object { Write-Host "  $_" } }
+        $lines = & gh pr list -R $ForkRepo --state all --limit 30 --json number,state,title,url,labels --jq '.[] | select([.labels[].name] | index("upstream-sync")) | "#\(.number) [\(.state)] \(.title) - \(.url)"' 2>$null
+        if ($LASTEXITCODE -ne 0) { Write-Host '  (gh CLI indisponivel)' }
+        elseif ($lines) { $lines | ForEach-Object { Write-Host "  $_" } }
         else { Write-Host '  (nenhum)' }
     } catch {
         Write-Host '  (gh CLI indisponivel)'
