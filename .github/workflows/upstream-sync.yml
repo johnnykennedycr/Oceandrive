@@ -1,0 +1,220 @@
+name: Upstream sync gate
+
+# Gate 1 (GitHub): when the upstream repository advances, open a pull request
+# merging upstream/main into this fork's main. Merging the PR approves the
+# update and triggers the Release workflow; closing it without merge rejects
+# that upstream commit until upstream advances again (or force=true).
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Propose upstream again even if this commit was rejected before'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPO: yash-srivastava/Overdrive-release
+  UPSTREAM_BRANCH: main
+  FORK_REPO: johnnykennedycr/Oceandrive
+
+jobs:
+  sync:
+    name: Propose upstream update
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Configure git and upstream remote
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream "https://github.com/${UPSTREAM_REPO}.git" 2>/dev/null || git remote set-url upstream "https://github.com/${UPSTREAM_REPO}.git"
+          git fetch --no-tags upstream "${UPSTREAM_BRANCH}"
+          git fetch origin main
+
+      - name: Open or update approval PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          UPSTREAM_SHA="$(git rev-parse "upstream/${UPSTREAM_BRANCH}")"
+          SHORT="${UPSTREAM_SHA:0:7}"
+          BRANCH="sync/upstream-${SHORT}"
+          OWNER="${GH_REPO%%/*}"
+          MAIN_SHA="$(git rev-parse origin/main)"
+
+          echo "Upstream ${UPSTREAM_REPO}@${UPSTREAM_BRANCH}: ${UPSTREAM_SHA}"
+          echo "Fork main: ${MAIN_SHA}"
+
+          gh label create "upstream-sync" --color "1D76DB" --description "Upstream sync approval gate" --force >/dev/null 2>&1 || true
+          gh label create "upstream-sync-conflict" --color "D93F0B" --description "Upstream sync merge conflict" --force >/dev/null 2>&1 || true
+
+          open_prs() {
+            gh pr list --state open --label upstream-sync --limit 100 --json number,headRefName
+          }
+
+          # Already synced: close any stale open sync PR and stop.
+          if git merge-base --is-ancestor "$UPSTREAM_SHA" "$MAIN_SHA"; then
+            echo "main already contains upstream ${SHORT}."
+            open_prs | jq -r '.[].number' | while read -r num; do
+              [ -n "$num" ] || continue
+              gh pr comment "$num" --body "Upstream \`${SHORT}\` is already in \`main\`; closing this sync PR." || true
+              gh pr close "$num" || true
+            done
+            {
+              echo "### Upstream sync gate"
+              echo ""
+              echo "Nada a fazer: \`main\` ja contem \`${UPSTREAM_REPO}@${SHORT}\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          # Respect a previous rejection of this exact upstream commit (PR closed without merge).
+          REJECTED="$(gh pr list --state all --label upstream-sync --limit 100 --json number,state,headRefName,mergedAt \
+            | jq -r --arg b "$BRANCH" '[.[] | select(.headRefName == $b and .state == "CLOSED" and .mergedAt == null)][0].number // empty')"
+          if [ -n "$REJECTED" ] && [ "$FORCE" != "true" ]; then
+            echo "Upstream ${SHORT} was rejected in PR #${REJECTED}; skipping (dispatch with force=true to propose again)."
+            {
+              echo "### Upstream sync gate"
+              echo ""
+              echo "Pull request #${REJECTED} para \`${SHORT}\` foi fechado sem merge (reprovado). Nada proposto."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          OPEN_FOR_BRANCH="$(open_prs | jq -r --arg b "$BRANCH" '.[] | select(.headRefName == $b) | .number' | head -n 1)"
+
+          BASE="$(git merge-base "$MAIN_SHA" "$UPSTREAM_SHA")"
+          NEW_COMMITS="$(git log --oneline --no-decorate "${BASE}..${UPSTREAM_SHA}")"
+          NEW_COUNT="$(git rev-list --count "${BASE}..${UPSTREAM_SHA}")"
+
+          # Close superseded open sync PRs (older upstream commit).
+          open_prs | jq -r --arg b "$BRANCH" '.[] | select(.headRefName != $b) | .number' | while read -r num; do
+            [ -n "$num" ] || continue
+            gh pr comment "$num" --body "Superseded by upstream \`${SHORT}\`; the gate will open a newer sync PR." || true
+            gh pr close "$num" || true
+          done
+
+          # Build the merge candidate on a sync branch.
+          git checkout -B "$BRANCH" "$MAIN_SHA"
+          if ! git merge --no-ff "$UPSTREAM_SHA" -m "Merge upstream ${UPSTREAM_REPO}@${SHORT} into main"; then
+            CONFLICTS="$(git diff --name-only --diff-filter=U || true)"
+            git merge --abort || true
+            echo "Merge conflict with upstream ${SHORT}:"
+            echo "$CONFLICTS"
+            if [ -n "$OPEN_FOR_BRANCH" ]; then
+              gh pr comment "$OPEN_FOR_BRANCH" --body "This sync PR now conflicts with upstream \`${SHORT}\`; closing it. See the conflict issue." || true
+              gh pr close "$OPEN_FOR_BRANCH" || true
+            fi
+            EXISTING_ISSUE="$(gh issue list --state open --label upstream-sync-conflict --limit 100 --json number,title \
+              | jq -r --arg s "$SHORT" '.[] | select(.title | contains($s)) | .number' | head -n 1)"
+            if [ -z "$EXISTING_ISSUE" ]; then
+              cat > /tmp/conflict-issue.md <<EOF
+          ## Conflito ao mesclar upstream \`${SHORT}\`
+
+          O gate automatico nao conseguiu mesclar \`${UPSTREAM_REPO}@${UPSTREAM_BRANCH}\` (\`${UPSTREAM_SHA}\`) em \`main\`.
+
+          **Commits novos do upstream (${NEW_COUNT}):**
+          \`\`\`
+          ${NEW_COMMITS}
+          \`\`\`
+
+          **Arquivos em conflito:**
+          \`\`\`
+          ${CONFLICTS}
+          \`\`\`
+
+          **Como resolver (gate local):**
+          1. \`git fetch upstream\` e \`tools/oceandrive/gate.ps1 prepare\` (ou merge manual de \`upstream/main\` em \`main\`).
+          2. Resolva os conflitos e rode os testes.
+          3. Com aprovacao, \`tools/oceandrive/gate.ps1 approve\` (push para \`main\`).
+
+          Compare: https://github.com/${UPSTREAM_REPO}/compare/${BASE}...${UPSTREAM_SHA}
+          EOF
+              gh issue create --title "[upstream-sync] Conflito ao mesclar upstream ${SHORT}" --label upstream-sync-conflict --body-file /tmp/conflict-issue.md
+            fi
+            {
+              echo "### Upstream sync gate"
+              echo ""
+              echo "Conflito ao mesclar \`${SHORT}\`. Issue aberta para resolucao local."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          git push -f origin "$BRANCH"
+
+          if [ -n "$OPEN_FOR_BRANCH" ]; then
+            echo "Updated existing sync PR #${OPEN_FOR_BRANCH} with ${SHORT}."
+            {
+              echo "### Upstream sync gate"
+              echo ""
+              echo "PR #${OPEN_FOR_BRANCH} atualizado com \`${SHORT}\`: https://github.com/${GH_REPO}/pull/${OPEN_FOR_BRANCH}"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          UPSTREAM_NOTES="$(gh release view braveheart -R "$UPSTREAM_REPO" --json body --jq .body 2>/dev/null || true)"
+          DIFFSTAT="$(git diff --stat "${MAIN_SHA}..HEAD")"
+          COMPARE_URL="https://github.com/${UPSTREAM_REPO}/compare/${BASE}...${UPSTREAM_SHA}"
+          DIFF_URL="https://github.com/${GH_REPO}/compare/${MAIN_SHA}...${BRANCH}"
+
+          if [ ${#UPSTREAM_NOTES} -gt 6000 ]; then UPSTREAM_NOTES="${UPSTREAM_NOTES:0:6000}..."; fi
+          if [ ${#NEW_COMMITS} -gt 8000 ]; then NEW_COMMITS="${NEW_COMMITS:0:8000}..."; fi
+
+          cat > /tmp/pr-body.md <<EOF
+          ## Upstream disponivel para aprovacao
+
+          - Upstream: [\`${SHORT}\`](https://github.com/${UPSTREAM_REPO}/commit/${UPSTREAM_SHA}) em \`${UPSTREAM_REPO}@${UPSTREAM_BRANCH}\`
+          - Comparacao no upstream: ${COMPARE_URL}
+          - Diff deste PR: ${DIFF_URL}
+          - Commits novos do upstream: **${NEW_COUNT}**
+
+          ### Aprovar ou reprovar
+          - **Aprovar:** faca merge deste PR. O merge em \`main\` dispara o workflow **Release**, que roda o CI completo (guarda de caminhos privados, secret scan, testes web, build debug e testes unitarios) antes de compilar o APK \`braveheart\` assinado e publicar a release rolante \`braveheart\` em \`${FORK_REPO}\`. (PRs abertos pelo bot do GitHub nao disparam o CI sozinhos; a verificacao acontece no Release antes de publicar.)
+          - **Reprovar:** feche este PR sem merge. O gate nao propoe este mesmo commit do upstream de novo; uma nova proposta so aparece quando o upstream avancar (ou com \`workflow_dispatch\` e \`force=true\`).
+
+          ### Commits do upstream desde a ultima sincronizacao
+          \`\`\`
+          ${NEW_COMMITS}
+          \`\`\`
+
+          ### Arquivos alterados neste merge
+          \`\`\`
+          ${DIFFSTAT}
+          \`\`\`
+
+          ### Notas da release Braveheart do upstream
+          ${UPSTREAM_NOTES:-_(sem notas)_}
+          EOF
+
+          TITLE="Upstream sync: ${SHORT} (${NEW_COUNT} commit(s))"
+          PR_URL="$(gh pr create --base main --head "$BRANCH" --title "$TITLE" --body-file /tmp/pr-body.md --label upstream-sync)"
+          echo "Opened ${PR_URL}"
+          gh pr edit "$PR_URL" --add-reviewer "$OWNER" >/dev/null 2>&1 || true
+
+          {
+            echo "### Upstream sync gate"
+            echo ""
+            echo "PR aberto para aprovacao: ${PR_URL}"
+            echo ""
+            echo "- Upstream: \`${UPSTREAM_SHA}\`"
+            echo "- Commits novos: ${NEW_COUNT}"
+          } >> "$GITHUB_STEP_SUMMARY"
