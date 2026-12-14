@@ -120,7 +120,7 @@ jobs:
 
           # GITHUB_TOKEN cannot push commits that change workflow files. Without an
           # optional GATE_TOKEN PAT, hand this update to the local gate via an issue.
-          WORKFLOW_CHANGES="$(git diff --name-only "${MAIN_SHA}..${UPSTREAM_SHA}" -- .github/workflows || true)"
+          WORKFLOW_CHANGES="$(git diff --name-only "${BASE}..${UPSTREAM_SHA}" -- .github/workflows || true)"
           if [ -n "$WORKFLOW_CHANGES" ] && [ "$HAS_GATE_TOKEN" != "true" ]; then
             echo "Upstream ${SHORT} changes workflow files; GITHUB_TOKEN cannot push it. Opening local-gate issue."
             if [ -n "$OPEN_FOR_BRANCH" ]; then
