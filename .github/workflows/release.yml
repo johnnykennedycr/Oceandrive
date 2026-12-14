@@ -177,6 +177,9 @@ jobs:
             echo "$UPSTREAM_NOTES"
           } > "$NOTES"
           TITLE="Braveheart v${VERSION_NAME}"
+          # The release stays attached to the existing `braveheart` tag (inherited from
+          # upstream); GITHUB_TOKEN cannot move a tag whose history contains workflow files.
+          # The in-car updater only reads /releases/tags/braveheart and its assets.
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' | while read -r name; do
               [ -n "$name" ] || continue
@@ -184,11 +187,7 @@ jobs:
             done
             gh release upload "$RELEASE_TAG" "$DIST"/* --clobber
             gh release edit "$RELEASE_TAG" --title "$TITLE" --notes-file "$NOTES"
-            git tag -f "$RELEASE_TAG" "$GITHUB_SHA"
-            git push -f origin "refs/tags/${RELEASE_TAG}"
           else
-            git tag -f "$RELEASE_TAG" "$GITHUB_SHA"
-            git push -f origin "refs/tags/${RELEASE_TAG}"
             gh release create "$RELEASE_TAG" --title "$TITLE" --notes-file "$NOTES" --verify-tag
             gh release upload "$RELEASE_TAG" "$DIST"/* --clobber
           fi
