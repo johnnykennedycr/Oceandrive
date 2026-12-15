@@ -22,10 +22,14 @@
   var wrap = document.getElementById('wrap');
   var roadCanvas = document.getElementById('road');
   var carCanvas = document.getElementById('car');
-  var theme = {
-    panel: '#14171D', panelAlt: '#1B2029', road: '#1B212C',
-    lane: '#3D4759', accent: '#3E6AE1', night: true
-  };
+  var theme = { panel: '#14171D', panelAlt: '#1B2029', road: '#1B212C', lane: '#3D4759', accent: '#3E6AE1', night: true };
+  var drive = { speed: 0, gear: 0, brake: false, steer: 0, left: false, right: false, charging: false };
+  var GEAR_P = 1, GEAR_R = 2;
+
+  var roadOffset = 0;
+  var steer = 0;
+  var steerTarget = 0;
+  var lastT = 0;
 
   function drawRoad() {
     var dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -49,14 +53,20 @@
     c.fillStyle = rg;
     c.fillRect(0, 0, w, h);
 
+    // The road bends with the steering: the vanishing point slides sideways.
+    var vx = w * 0.5 + steer * w * 0.10;
     var hz = h * 0.20;
-    var vx = w * 0.5;
+    var leftEdge = vx - w * 0.085;
+    var rightEdge = vx + w * 0.085;
+    var curve = steer * w * 0.14;
+
     c.fillStyle = theme.road;
     c.beginPath();
-    c.moveTo(vx - w * 0.085, hz);
-    c.lineTo(vx + w * 0.085, hz);
-    c.lineTo(w * 1.02, h);
+    c.moveTo(leftEdge, hz);
+    c.lineTo(rightEdge, hz);
+    c.quadraticCurveTo(w * 0.99 + curve, h * 0.70, w * 1.02, h);
     c.lineTo(-w * 0.02, h);
+    c.quadraticCurveTo(w * 0.01 - curve, h * 0.70, -w * 0.02, hz);
     c.closePath();
     c.fill();
 
@@ -64,30 +74,56 @@
     c.lineWidth = 2;
     c.globalAlpha = 0.9;
     c.beginPath();
-    c.moveTo(vx - w * 0.082, hz);
-    c.lineTo(-w * 0.01, h);
+    c.moveTo(leftEdge, hz);
+    c.quadraticCurveTo(-w * 0.01 - curve, h * 0.70, -w * 0.01, h);
     c.stroke();
     c.beginPath();
-    c.moveTo(vx + w * 0.082, hz);
-    c.lineTo(w * 1.01, h);
+    c.moveTo(rightEdge, hz);
+    c.quadraticCurveTo(w * 1.01 + curve, h * 0.70, w * 1.01, h);
     c.stroke();
-    c.setLineDash([10, 9]);
+
+    // Moving dashed lanes: lineDashOffset advances with speed, direction follows gear.
+    c.setLineDash([12, 10]);
+    c.lineDashOffset = roadOffset;
+    c.lineWidth = 2;
     c.beginPath();
     c.moveTo(vx - w * 0.032, hz);
-    c.lineTo(w * 0.24, h);
+    c.quadraticCurveTo(w * 0.22 + curve * 0.5, h * 0.70, w * 0.22, h);
     c.stroke();
     c.beginPath();
     c.moveTo(vx + w * 0.032, hz);
-    c.lineTo(w * 0.76, h);
+    c.quadraticCurveTo(w * 0.78 - curve * 0.5, h * 0.70, w * 0.78, h);
     c.stroke();
     c.setLineDash([]);
     c.globalAlpha = 1;
+
+    // Brake-light glow behind the car.
+    if (drive.brake && drive.gear !== GEAR_P) {
+      var br = c.createRadialGradient(w * 0.5, h * 0.80, 0, w * 0.5, h * 0.80, w * 0.22);
+      br.addColorStop(0, 'rgba(239,68,68,0.55)');
+      br.addColorStop(1, 'rgba(239,68,68,0)');
+      c.fillStyle = br;
+      c.fillRect(0, 0, w, h);
+    }
+    // Charging pulse ring.
+    if (drive.charging) {
+      var t = Date.now() / 1000;
+      var p = (Math.sin(t * 2) + 1) / 2;
+      c.strokeStyle = 'rgba(62,106,225,' + (0.25 + 0.35 * p) + ')';
+      c.lineWidth = 3;
+      c.beginPath();
+      c.ellipse(w * 0.5, h * 0.62, w * 0.24 + 4 * p, h * 0.20 + 3 * p, 0, 0, Math.PI * 2);
+      c.stroke();
+    }
   }
 
   var card3d = null;
   var modelId = null;
   var colorHex = '#E8E8EC';
   var readySent = false;
+  var baseRotY = 0.95;
+  var basePosY = 0;
+  var basePosX = 0;
 
   function notifyReady() {
     if (readySent) return;
@@ -100,10 +136,54 @@
     if (typeof window.OverdriveEvCard3D !== 'function') return;
     try {
       card3d = new window.OverdriveEvCard3D(carCanvas, { view: 'three-quarter' });
+      card3d.onceAfterRender(function () {
+        // Remember the neutral pose ev-card-3d chose; we add motion offsets on top.
+        if (card3d.carModel) {
+          baseRotY = card3d.carModel.rotation.y;
+          basePosY = card3d.carModel.position.y;
+          basePosX = card3d.carModel.position.x;
+        }
+        notifyReady();
+        requestAnimationFrame(tick);
+      });
     } catch (e) {
       card3d = null;
       try { if (window.OceanCar) window.OceanCar.onFailed(String(e)); } catch (e2) {}
     }
+  }
+
+  function tick(t) {
+    if (card3d && card3d.carModel && card3d.renderer && card3d.scene && card3d.camera) {
+      if (!document.hidden) {
+        if (!lastT) lastT = t;
+        var dt = Math.min(0.1, (t - lastT) / 1000);
+        lastT = t;
+
+        // Steering ease toward target.
+        steer += (steerTarget - steer) * Math.min(1, dt * 6);
+
+        var speed = Math.max(0, drive.speed || 0);
+        var dir = drive.gear === GEAR_R ? -1 : 1;
+        // Road dashes flow toward/away based on direction; stronger with speed.
+        roadOffset += dir * speed * dt * 3.5;
+        drawRoad();
+
+        var m = card3d.carModel;
+        var bob = Math.sin(Date.now() / 260) * (0.006 + Math.min(0.02, speed * 0.0005));
+        var roll = steer * 0.05 + Math.sin(Date.now() / 430) * 0.008;
+        var pitch = (drive.brake && drive.gear !== GEAR_P ? 0.03 : 0) + Math.min(0.04, speed * 0.0006);
+        m.position.y = basePosY + bob;
+        m.position.x = basePosX + steer * 0.012;
+        m.rotation.y = baseRotY + steer * 0.10;
+        m.rotation.z = roll;
+        m.rotation.x = pitch;
+
+        card3d.renderer.render(card3d.scene, card3d.camera);
+      } else {
+        lastT = 0;
+      }
+    }
+    requestAnimationFrame(tick);
   }
 
   window.setTheme = function (t) {
@@ -132,9 +212,27 @@
       if (card3d) {
         card3d.pendingColor = colorHex;
         card3d.setModel(id);
-        card3d.onceAfterRender(notifyReady);
+        card3d.onceAfterRender(function () {
+          if (card3d.carModel) {
+            baseRotY = card3d.carModel.rotation.y;
+            basePosY = card3d.carModel.position.y;
+            basePosX = card3d.carModel.position.x;
+          }
+          notifyReady();
+        });
       }
     }
+  };
+
+  window.setDrive = function (d) {
+    if (!d) return;
+    if (typeof d.speed === 'number') drive.speed = d.speed;
+    if (typeof d.gear === 'number') drive.gear = d.gear;
+    if (typeof d.brake === 'boolean') drive.brake = d.brake;
+    if (typeof d.left === 'boolean') drive.left = d.left;
+    if (typeof d.right === 'boolean') drive.right = d.right;
+    if (typeof d.charging === 'boolean') drive.charging = d.charging;
+    if (typeof d.steer === 'number') steerTarget = Math.max(-1, Math.min(1, d.steer));
   };
 
   window.addEventListener('resize', drawRoad);
