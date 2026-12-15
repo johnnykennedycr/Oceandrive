@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #14171D; }
+  #wrap { position: relative; width: 100vw; height: 100vh; overflow: hidden; background: #14171D; }
+  #road { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block; }
+  #car { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="road"></canvas>
+  <canvas id="car"></canvas>
+</div>
+<script src="shared/ev-card-3d.js"></script>
+<script>
+(function () {
+  'use strict';
+  var wrap = document.getElementById('wrap');
+  var roadCanvas = document.getElementById('road');
+  var carCanvas = document.getElementById('car');
+  var theme = {
+    panel: '#14171D', panelAlt: '#1B2029', road: '#1B212C',
+    lane: '#3D4759', accent: '#3E6AE1', night: true
+  };
+
+  function drawRoad() {
+    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+    var w = wrap.clientWidth || 320;
+    var h = wrap.clientHeight || 420;
+    roadCanvas.width = Math.max(1, Math.floor(w * dpr));
+    roadCanvas.height = Math.max(1, Math.floor(h * dpr));
+    var c = roadCanvas.getContext('2d');
+    if (!c) return;
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    c.clearRect(0, 0, w, h);
+    var g = c.createLinearGradient(0, 0, 0, h);
+    g.addColorStop(0, theme.panel);
+    g.addColorStop(1, theme.panelAlt);
+    c.fillStyle = g;
+    c.fillRect(0, 0, w, h);
+
+    var rg = c.createRadialGradient(w * 0.5, h * 0.20, 0, w * 0.5, h * 0.20, w * 0.55);
+    rg.addColorStop(0, theme.night ? 'rgba(62,106,225,0.20)' : 'rgba(62,106,225,0.10)');
+    rg.addColorStop(1, 'rgba(0,0,0,0)');
+    c.fillStyle = rg;
+    c.fillRect(0, 0, w, h);
+
+    var hz = h * 0.20;
+    var vx = w * 0.5;
+    c.fillStyle = theme.road;
+    c.beginPath();
+    c.moveTo(vx - w * 0.085, hz);
+    c.lineTo(vx + w * 0.085, hz);
+    c.lineTo(w * 1.02, h);
+    c.lineTo(-w * 0.02, h);
+    c.closePath();
+    c.fill();
+
+    c.strokeStyle = theme.lane;
+    c.lineWidth = 2;
+    c.globalAlpha = 0.9;
+    c.beginPath();
+    c.moveTo(vx - w * 0.082, hz);
+    c.lineTo(-w * 0.01, h);
+    c.stroke();
+    c.beginPath();
+    c.moveTo(vx + w * 0.082, hz);
+    c.lineTo(w * 1.01, h);
+    c.stroke();
+    c.setLineDash([10, 9]);
+    c.beginPath();
+    c.moveTo(vx - w * 0.032, hz);
+    c.lineTo(w * 0.24, h);
+    c.stroke();
+    c.beginPath();
+    c.moveTo(vx + w * 0.032, hz);
+    c.lineTo(w * 0.76, h);
+    c.stroke();
+    c.setLineDash([]);
+    c.globalAlpha = 1;
+  }
+
+  var card3d = null;
+  var modelId = null;
+  var colorHex = '#E8E8EC';
+  var readySent = false;
+
+  function notifyReady() {
+    if (readySent) return;
+    readySent = true;
+    try { if (window.OceanCar) window.OceanCar.onReady(); } catch (e) {}
+  }
+
+  function ensure3d() {
+    if (card3d) return;
+    if (typeof window.OverdriveEvCard3D !== 'function') return;
+    try {
+      card3d = new window.OverdriveEvCard3D(carCanvas, { view: 'three-quarter' });
+    } catch (e) {
+      card3d = null;
+      try { if (window.OceanCar) window.OceanCar.onFailed(String(e)); } catch (e2) {}
+    }
+  }
+
+  window.setTheme = function (t) {
+    if (!t) return;
+    for (var k in t) if (Object.prototype.hasOwnProperty.call(t, k)) theme[k] = t[k];
+    document.body.style.background = theme.panel;
+    wrap.style.background = 'linear-gradient(180deg, ' + theme.panel + ' 0%, ' + theme.panelAlt + ' 100%)';
+    drawRoad();
+  };
+
+  window.setColor = function (color) {
+    if (!color) return;
+    colorHex = color;
+    if (card3d) card3d.setColor(colorHex);
+  };
+
+  window.setCar = function (id, color) {
+    if (color) {
+      colorHex = color;
+      if (card3d) card3d.setColor(colorHex);
+    }
+    if (!id) return;
+    if (id !== modelId) {
+      modelId = id;
+      ensure3d();
+      if (card3d) {
+        card3d.pendingColor = colorHex;
+        card3d.setModel(id);
+        card3d.onceAfterRender(notifyReady);
+      }
+    }
+  };
+
+  window.addEventListener('resize', drawRoad);
+  drawRoad();
+
+  var tries = 0;
+  (function waitForCard() {
+    if (typeof window.OverdriveEvCard3D === 'function') { ensure3d(); return; }
+    tries++;
+    if (tries < 80) setTimeout(waitForCard, 150);
+    else { try { if (window.OceanCar) window.OceanCar.onFailed('vendor load timeout'); } catch (e) {} }
+  })();
+})();
+</script>
+</body>
+</html>

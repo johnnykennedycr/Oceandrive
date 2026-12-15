@@ -1,0 +1,81 @@
+package com.overdrive.app.server;
+
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+
+/**
+ * Loopback helpers for OceanLauncher (own-app callers only, checked by AuthMiddleware): reports
+ * which phone projection receiver (Android Auto / CarPlay) currently has a task or activity on the
+ * head unit, so the launcher can show it embedded instead of the map card.
+ */
+public final class LauncherStateApiHandler {
+
+    private static final String[] CARPLAY = {
+            "com.byd.carplay.ui", "com.ts.carplay.app"
+    };
+    private static final String[] ANDROID_AUTO = {
+            "com.byd.androidauto", "com.google.android.projection.sink", "com.ts.androidauto.app"
+    };
+
+    private LauncherStateApiHandler() {}
+
+    public static boolean handle(String method, String path, String body, OutputStream out) throws Exception {
+        int q = path.indexOf('?');
+        String pathOnly = q >= 0 ? path.substring(0, q) : path;
+        if (pathOnly.equals("/api/launcher/projection") && method.equals("GET")) {
+            JSONObject r = new JSONObject();
+            r.put("success", true);
+            r.put("projection", detectProjection());
+            HttpResponse.sendJson(out, r.toString());
+            return true;
+        }
+        return false;
+    }
+
+    private static String detectProjection() {
+        String out = run("dumpsys activity activities 2>/dev/null | grep -E "
+                + "'com\\.byd\\.carplay\\.ui|com\\.byd\\.androidauto|com\\.google\\.android\\.projection\\.sink"
+                + "|com\\.ts\\.carplay\\.app|com\\.ts\\.androidauto\\.app' | head -n 120");
+        if (out == null || out.isEmpty()) return "none";
+        boolean cp = matchesTask(out, CARPLAY);
+        boolean aa = matchesTask(out, ANDROID_AUTO);
+        if (cp) return "carplay";
+        if (aa) return "androidauto";
+        return "none";
+    }
+
+    private static boolean matchesTask(String dump, String[] pkgs) {
+        for (String line : dump.split("\n")) {
+            boolean activityLine = line.contains("ActivityRecord{") || line.contains("Task{")
+                    || line.contains("ResumedActivity") || line.contains("mFocusedApp")
+                    || line.contains("mCurrentFocus") || line.contains("realActivity=");
+            if (!activityLine) continue;
+            for (String pkg : pkgs) {
+                if (line.contains(pkg)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static String run(String cmd) {
+        Process p = null;
+        try {
+            p = Runtime.getRuntime().exec(new String[]{"sh", "-c", cmd});
+            StringBuilder sb = new StringBuilder();
+            try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
+                String line;
+                int n = 0;
+                while ((line = r.readLine()) != null && n++ < 120) sb.append(line).append('\n');
+            }
+            p.waitFor();
+            return sb.toString();
+        } catch (Exception e) {
+            return null;
+        } finally {
+            if (p != null) p.destroy();
+        }
+    }
+}
