@@ -19,9 +19,13 @@ import android.widget.Toast
 import androidx.core.content.ContextCompat
 import com.overdrive.rails.RailsClient
 import com.overdrive.rails.VehicleSnapshot
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
 
 class OceanLauncherActivity : Activity() {
 
@@ -29,6 +33,7 @@ class OceanLauncherActivity : Activity() {
     private lateinit var clockView: TextView
     private lateinit var dateView: TextView
     private lateinit var railsStateView: TextView
+    private lateinit var blindSpotToggle: TextView
     private lateinit var speedView: TextView
     private lateinit var gearView: TextView
     private lateinit var batteryView: TextView
@@ -38,6 +43,13 @@ class OceanLauncherActivity : Activity() {
     private lateinit var blindSpotDetail: TextView
     private lateinit var appsGrid: GridLayout
 
+    @Volatile private var daemonBlindSpotEnabled = false
+    private var lastLeft = false
+    private var lastRight = false
+    private var lastBsdLeft = false
+    private var lastBsdRight = false
+
+    private val io = Executors.newSingleThreadExecutor()
     private val handler = Handler(Looper.getMainLooper())
     private val clockTick = object : Runnable {
         override fun run() {
@@ -61,6 +73,7 @@ class OceanLauncherActivity : Activity() {
         super.onStart()
         rails.connect()
         refreshApps()
+        refreshBlindSpotStatus()
         handler.removeCallbacks(clockTick)
         handler.post(clockTick)
     }
@@ -74,6 +87,7 @@ class OceanLauncherActivity : Activity() {
     override fun onDestroy() {
         rails.removeSnapshotListener(snapshotListener)
         rails.removeStateListener(stateListener)
+        io.shutdownNow()
         super.onDestroy()
     }
 
@@ -111,13 +125,31 @@ class OceanLauncherActivity : Activity() {
         clockBox.addView(clockView)
         clockBox.addView(dateView)
         header.addView(clockBox, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+        val rightBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.END
+        }
         railsStateView = TextView(this).apply {
             setTextColor(ContextCompat.getColor(context, R.color.ocean_muted))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             gravity = Gravity.END
             text = "OverDrive: conectando..."
         }
-        header.addView(railsStateView)
+        blindSpotToggle = TextView(this).apply {
+            background = ContextCompat.getDrawable(context, R.drawable.bg_card)
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTypeface(typeface, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+            setOnClickListener { setBlindSpotEnabled(!daemonBlindSpotEnabled) }
+        }
+        updateBlindSpotToggle()
+        rightBox.addView(railsStateView)
+        rightBox.addView(blindSpotToggle)
+        header.addView(rightBox)
         root.addView(header)
 
         val metrics = LinearLayout(this).apply {
@@ -279,6 +311,97 @@ class OceanLauncherActivity : Activity() {
         railsStateView.text = text
     }
 
+    private fun updateBlindSpotToggle() {
+        if (!::blindSpotToggle.isInitialized) return
+        val on = daemonBlindSpotEnabled
+        blindSpotToggle.text = if (on) "Ponto cego: ATIVO" else "Ponto cego: DESATIVADO"
+        blindSpotToggle.setTextColor(
+            ContextCompat.getColor(this, if (on) R.color.ocean_accent else R.color.ocean_muted)
+        )
+    }
+
+    private fun refreshBlindSpotStatus() {
+        io.execute {
+            val enabled = queryBlindSpotEnabled()
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                daemonBlindSpotEnabled = enabled
+                updateBlindSpotToggle()
+                updateBlindSpotCard()
+            }
+        }
+    }
+
+    private fun setBlindSpotEnabled(enable: Boolean) {
+        blindSpotToggle.isEnabled = false
+        blindSpotToggle.text = "Ponto cego: ..."
+        io.execute {
+            val ok = try {
+                val saved = httpPost("/api/bs/tweak?enabled=$enable")
+                val armed = httpPost(if (enable) "/api/bs/enable" else "/api/bs/disable")
+                saved || armed
+            } catch (t: Throwable) {
+                false
+            }
+            val nowEnabled = if (ok) queryBlindSpotEnabled() else daemonBlindSpotEnabled
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                blindSpotToggle.isEnabled = true
+                daemonBlindSpotEnabled = nowEnabled
+                updateBlindSpotToggle()
+                updateBlindSpotCard()
+                if (!ok) {
+                    Toast.makeText(
+                        this,
+                        "Nao foi possivel falar com o OverDrive (daemon rodando?)",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+    }
+
+    private fun queryBlindSpotEnabled(): Boolean {
+        return try {
+            val conn = (URL("http://127.0.0.1:8080/api/bs/status").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 1500
+                readTimeout = 2000
+                requestMethod = "GET"
+            }
+            try {
+                val code = conn.responseCode
+                val body = if (code in 200..299) {
+                    conn.inputStream.bufferedReader().use { it.readText() }
+                } else {
+                    ""
+                }
+                if (code in 200..299) JSONObject(body).optBoolean("enabled", false) else false
+            } finally {
+                conn.disconnect()
+            }
+        } catch (t: Throwable) {
+            false
+        }
+    }
+
+    private fun httpPost(path: String): Boolean {
+        val conn = (URL("http://127.0.0.1:8080$path").openConnection() as HttpURLConnection).apply {
+            connectTimeout = 1500
+            readTimeout = 2500
+            requestMethod = "POST"
+            doOutput = true
+            setRequestProperty("Content-Length", "0")
+        }
+        return try {
+            conn.outputStream.use { }
+            val code = conn.responseCode
+            if (code in 200..299) conn.inputStream?.close()
+            code in 200..299
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     private fun renderSnapshot(s: VehicleSnapshot) {
         speedView.text = if (s.speedKmh.isNaN()) "-- km/h" else "${s.speedKmh.toInt()} km/h"
         gearView.text = when (s.gear) {
@@ -294,32 +417,38 @@ class OceanLauncherActivity : Activity() {
             val range = if (s.rangeKm == VehicleSnapshot.UNKNOWN) "--" else s.rangeKm.toString()
             "${s.socPct.toInt()}% · $range km"
         }
-        val left = isLampOn(s, VehicleSnapshot.LAMP_TURN_LEFT)
-        val right = isLampOn(s, VehicleSnapshot.LAMP_TURN_RIGHT)
+        lastLeft = isLampOn(s, VehicleSnapshot.LAMP_TURN_LEFT)
+        lastRight = isLampOn(s, VehicleSnapshot.LAMP_TURN_RIGHT)
         lampsView.text = when {
-            left && right -> "Pisca-alerta"
-            left -> "Seta esquerda"
-            right -> "Seta direita"
+            lastLeft && lastRight -> "Pisca-alerta"
+            lastLeft -> "Seta esquerda"
+            lastRight -> "Seta direita"
             else -> "Setas desligadas"
         }
-        val bsdLeft = s.bsdLeft != VehicleSnapshot.UNKNOWN && s.bsdLeft > 0
-        val bsdRight = s.bsdRight != VehicleSnapshot.UNKNOWN && s.bsdRight > 0
-        val onlyLeft = (left || bsdLeft) && !(right || bsdRight)
-        val onlyRight = (right || bsdRight) && !(left || bsdLeft)
-        if (left || right || bsdLeft || bsdRight) {
+        lastBsdLeft = s.bsdLeft != VehicleSnapshot.UNKNOWN && s.bsdLeft > 0
+        lastBsdRight = s.bsdRight != VehicleSnapshot.UNKNOWN && s.bsdRight > 0
+        updateBlindSpotCard()
+    }
+
+    private fun updateBlindSpotCard() {
+        if (!::blindSpotPanel.isInitialized) return
+        if (lastLeft || lastRight || lastBsdLeft || lastBsdRight) {
             blindSpotPanel.visibility = View.VISIBLE
+            val onlyLeft = (lastLeft || lastBsdLeft) && !(lastRight || lastBsdRight)
+            val onlyRight = (lastRight || lastBsdRight) && !(lastLeft || lastBsdLeft)
             val side = when {
                 onlyLeft -> "ESQUERDO"
                 onlyRight -> "DIREITO"
                 else -> "AMBOS OS LADOS"
             }
             blindSpotTitle.text = "PONTO CEGO · $side"
-            val alert = (onlyLeft && bsdLeft) || (onlyRight && bsdRight) ||
-                (!onlyLeft && !onlyRight && (bsdLeft || bsdRight))
-            blindSpotDetail.text = if (alert) {
-                "Veiculo detectado no ponto cego · camera do retrovisor sera exibida aqui"
-            } else {
-                "Seta ativa · camera do retrovisor sera exibida aqui"
+            val alert = (onlyLeft && lastBsdLeft) || (onlyRight && lastBsdRight) ||
+                (!onlyLeft && !onlyRight && (lastBsdLeft || lastBsdRight))
+            blindSpotDetail.text = when {
+                daemonBlindSpotEnabled && alert -> "Veiculo no ponto cego · camera do retrovisor ativa na tela"
+                daemonBlindSpotEnabled -> "Seta ativa · camera do retrovisor ativa na tela"
+                alert -> "Veiculo no ponto cego · toque em 'Ponto cego' para ativar a camera"
+                else -> "Seta ativa · toque em 'Ponto cego' para ativar a camera"
             }
         } else {
             blindSpotPanel.visibility = View.GONE
