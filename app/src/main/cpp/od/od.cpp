@@ -9,9 +9,15 @@ namespace {
 
 constexpr uint64_t HX_A = 0xc4469339686b54b0ULL ^ 0x5A5A5A5A5A5A5A5AULL;
 constexpr uint64_t HX_B = 0x696e62764586213eULL ^ 0xA5A5A5A5A5A5A5A5ULL;
+// Oceandrive fork release certificate (SHA-256 1d40984569e97421 194f76bdd614f426 ... c329):
+// fork-signed builds authorize the lens coefficients exactly like the official certificate.
+constexpr uint64_t HX_FORK_A = 0x1d40984569e97421ULL ^ 0x5A5A5A5A5A5A5A5AULL;
+constexpr uint64_t HX_FORK_B = 0x194f76bdd614f426ULL ^ 0xA5A5A5A5A5A5A5A5ULL;
 
 inline uint64_t kA() { return HX_A ^ 0x5A5A5A5A5A5A5A5AULL; }
 inline uint64_t kB() { return HX_B ^ 0xA5A5A5A5A5A5A5A5ULL; }
+inline uint64_t kForkA() { return HX_FORK_A ^ 0x5A5A5A5A5A5A5A5AULL; }
+inline uint64_t kForkB() { return HX_FORK_B ^ 0xA5A5A5A5A5A5A5A5ULL; }
 
 bool g_ok = false;
 
@@ -22,7 +28,7 @@ Java_com_overdrive_app_od_Od_nativeAuthorize(JNIEnv* env, jclass,
                                              jlong a, jlong b) {
     uint64_t hi = static_cast<uint64_t>(a);
     uint64_t lo = static_cast<uint64_t>(b);
-    g_ok = (hi == kA() && lo == kB());
+    g_ok = (hi == kA() && lo == kB()) || (hi == kForkA() && lo == kForkB());
     return g_ok ? 1 : 0;
 }
 

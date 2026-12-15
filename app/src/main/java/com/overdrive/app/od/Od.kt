@@ -14,10 +14,6 @@ object Od {
     @Volatile private var loaded = false
     @Volatile private var ready = false
 
-    /** Oceandrive fork release certificate (SHA-256). libod.so only authorizes the official
-     *  certificate, so a fork-signed release build would otherwise zero-fill the lens coefficients. */
-    private const val FORK_CERT_SHA256 = "1d40984569e97421194f76bdd614f426b454dae85ffaf9921a7d64202bcec329"
-
     init {
         loaded = try { System.loadLibrary("od"); true } catch (_: Throwable) { false }
     }
@@ -53,7 +49,6 @@ object Od {
                 android.util.Log.w("Od", "authorize: hostKey null (no readable signing cert) → od NOT ready → BS will render black")
                 return false
             }
-            if (hex(d) == FORK_CERT_SHA256) { ready = true; return true }
             var hi = 0L; var lo = 0L
             for (i in 0 until 8) hi = (hi shl 8) or (d[i].toLong() and 0xFF)
             for (i in 8 until 16) lo = (lo shl 8) or (d[i].toLong() and 0xFF)
@@ -84,12 +79,6 @@ object Od {
             if (sigs.isEmpty()) return null
             MessageDigest.getInstance("SHA-256").digest(sigs[0].toByteArray())
         } catch (_: Throwable) { null }
-    }
-
-    private fun hex(bytes: ByteArray): String {
-        val sb = StringBuilder(bytes.size * 2)
-        for (b in bytes) sb.append(String.format("%02x", b.toInt() and 0xFF))
-        return sb.toString()
     }
 
     private external fun nativeAuthorize(a: Long, b: Long): Int
