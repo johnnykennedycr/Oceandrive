@@ -929,6 +929,35 @@ object UnifiedConfigManager {
         // native overlay; the 6 numerics are the dialed-in stitch calibration
         // for this car (rear+side panorama). See BlindSpotOverlayService.
         if (!blindspot.has("enabled")) blindspot.put("enabled", false)
+        // Oceandrive fork: place the blind-spot card on the LEFT side (top-left preset) by
+        // default and move a previously stored right-side geometry once. Future changes made
+        // in OverDrive's settings still win because the marker is kept afterwards.
+        if (!blindspot.has("odLeftCardMigrated")) {
+            val oldGeom = blindspot.optJSONObject("geometry")
+            val newGeom = JSONObject()
+            if (oldGeom != null) {
+                val keys = oldGeom.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    newGeom.put(k, oldGeom.get(k))
+                }
+            }
+            val pct = if (oldGeom != null && oldGeom.has("sizePct")) {
+                oldGeom.optInt("sizePct", 40).coerceIn(15, 90)
+            } else {
+                40
+            }
+            newGeom.remove("x")
+            newGeom.remove("y")
+            newGeom.remove("w")
+            newGeom.remove("h")
+            newGeom.put("sizePct", pct)
+            newGeom.put("corner", "tl")
+            newGeom.put("cornerLeft", "tl")
+            newGeom.put("cornerRight", "tl")
+            blindspot.put("geometry", newGeom)
+            blindspot.put("odLeftCardMigrated", true)
+        }
         // Blind-spot global camera-fps profile, used when the camera is kept warm
         // ONLY for blind-spot (no recording mode owns it). BS renders to its own
         // SurfaceControl layer with NO encoder, so its sole quality/cost lever is

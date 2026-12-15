@@ -104,7 +104,7 @@ public class GpuSurveillancePipeline {
     // rect is RECOMPUTED from these against the live panel on enable + rotation, so
     // position/size stay correct across portrait↔landscape. <=0 sizePct = unset.
     private volatile int bsSizePct = 40;
-    private volatile String bsCorner = "tr";
+    private volatile String bsCorner = "tl"; // Oceandrive fork: default card on the left
     // On-screen card rotation (0/90/180/270 degrees), applied by the SurfaceControl
     // layer when it composites the fixed BS_WIDTH×BS_HEIGHT buffer. Only meaningful
     // for the single-view merge modes (side/rear); the merged "both" view is not
@@ -7251,13 +7251,13 @@ public class GpuSurveillancePipeline {
                 double defFrac = isClusterTarget() ? 0.80 : 0.40;
                 int defW = Math.max(320, (int) (panel.x * defFrac));
                 int defH = (int) (defW * (double) sharedLaneHeight / BS_WIDTH);
-                r = clampBsRect(panel.x - defW - 24, 24, defW, defH);
+                r = clampBsRect(24, 24, defW, defH);
             }
             if (r == null) {   // presetRect defensive null
                 double defFrac = isClusterTarget() ? 0.80 : 0.40;
                 int defW = Math.max(320, (int) (panel.x * defFrac));
                 int defH = (int) (defW * (double) sharedLaneHeight / BS_WIDTH);
-                r = clampBsRect(panel.x - defW - 24, 24, defW, defH);
+                r = clampBsRect(24, 24, defW, defH);
             } else {
                 r = clampBsRect(r[0], r[1], r[2], r[3]);
             }
@@ -7605,14 +7605,14 @@ public class GpuSurveillancePipeline {
      *  existing placement. Kept side-aware so a turn-signal side switch repositions
      *  the card to that camera's chosen corner. */
     private String resolveBsCorner(org.json.JSONObject g) {
-        if (g == null) return canonicalCorner(bsCorner, "tr");
-        String legacy = g.optString("corner", canonicalCorner(bsCorner, "tr"));
+        if (g == null) return canonicalCorner(bsCorner, "tl");
+        String legacy = g.optString("corner", canonicalCorner(bsCorner, "tl"));
         String sideKey = (bsViewMode == 8) ? "cornerRight" : "cornerLeft";
         // Canonicalise HERE, at the single point every corner read passes through: the config
         // may hold a token from an older build, a hand edit, an import, or the unified-settings
         // POST (which does not validate geometry). Returning it raw let the rect decoder and
         // bsCornerAlignX disagree — see canonicalCorner.
-        return canonicalCorner(g.optString(sideKey, legacy), "tr");
+        return canonicalCorner(g.optString(sideKey, legacy), "tl");
     }
 
     /** Horizontal alignment (+1 right / -1 left / 0 center) for a rotated (90/270)
@@ -7622,7 +7622,7 @@ public class GpuSurveillancePipeline {
      *  the same edge the card is anchored to instead of floating in the middle of its
      *  dest rect. No effect at 0/180 (no pillarbox). */
     private static int bsCornerAlignX(String corner) {
-        return bsCornerAlignX(corner, "tr");
+        return bsCornerAlignX(corner, "tl");
     }
 
     /**
@@ -7785,7 +7785,7 @@ public class GpuSurveillancePipeline {
             int inset = 24;
             // One canonical decode for every path (see canonicalCorner): this used to derive
             // right/bottom inline, which read an unknown token as top-left.
-            String canonical = canonicalCorner(corner, "tr");
+            String canonical = canonicalCorner(corner, "tl");
             int[] pr = cornerRect(canonical, panel, w, h, inset);
             int x = pr[0], y = pr[1];
             // Persist the PRESET (sizePct + corner) under the target's key — NOT
@@ -7891,7 +7891,7 @@ public class GpuSurveillancePipeline {
         // portrait — that is the post-scale rotation, not the scale reference.)
         int h = (int) (w * (double) sharedLaneHeight / BS_WIDTH);
         int inset = 24;
-        return cornerRect(canonicalCorner(bsCorner, "tr"), panel, w, h, inset);
+        return cornerRect(canonicalCorner(bsCorner, "tl"), panel, w, h, inset);
     }
 
     /**
