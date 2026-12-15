@@ -32,6 +32,33 @@ public final class LauncherStateApiHandler {
             HttpResponse.sendJson(out, r.toString());
             return true;
         }
+        if (pathOnly.equals("/api/launcher/vehicle") && method.equals("GET")) {
+            JSONObject r = new JSONObject();
+            r.put("success", true);
+            try {
+                com.overdrive.app.byd.BydVehicleData vd =
+                        com.overdrive.app.byd.BydDataCollector.getInstance().getData();
+                if (vd != null) {
+                    if (!Double.isNaN(vd.steeringAngleDegrees)) r.put("steeringDeg", vd.steeringAngleDegrees);
+                    if (vd.brakePercent != com.overdrive.app.byd.BydVehicleData.UNAVAILABLE)
+                        r.put("brakePct", vd.brakePercent);
+                    if (vd.accelPercent != com.overdrive.app.byd.BydVehicleData.UNAVAILABLE)
+                        r.put("accelPct", vd.accelPercent);
+                }
+                com.overdrive.app.monitor.GpsMonitor gps = com.overdrive.app.monitor.GpsMonitor.getInstance();
+                JSONObject loc = gps.getLocationJson();
+                if (loc != null) {
+                    if (loc.has("lat")) r.put("lat", loc.optDouble("lat"));
+                    if (loc.has("lng")) r.put("lng", loc.optDouble("lng"));
+                    if (loc.has("heading")) r.put("heading", loc.optDouble("heading"));
+                    if (loc.has("speed")) r.put("speed", loc.optDouble("speed"));
+                }
+            } catch (Throwable t) {
+                r.put("success", false);
+            }
+            HttpResponse.sendJson(out, r.toString());
+            return true;
+        }
         return false;
     }
 

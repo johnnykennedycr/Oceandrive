@@ -110,6 +110,11 @@ public final class LauncherApiHandler {
                 sendHistory(out);
                 return true;
             }
+            // OceanLauncher loopback helpers (projection / vehicle) live in
+            // LauncherStateApiHandler; delegate before the honest 404 so they stay
+            // reachable on the same /api/launcher prefix (routeToHandlers reaches
+            // LauncherApiHandler first and this returns true for the whole prefix).
+            if (LauncherStateApiHandler.handle(method, path, body, out)) return true;
             // Any other /api/launcher path: honest 404 in the launcher envelope.
             HttpResponse.sendJson(out, 404, "{\"ok\":false,\"error\":\"unknown launcher endpoint\"}");
             return true;
