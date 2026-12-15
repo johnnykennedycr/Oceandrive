@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.OceanLauncher" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/ocean_bg</item>
+        <item name="android:colorBackground">@color/ocean_bg</item>
+        <item name="android:statusBarColor">@color/ocean_bg</item>
+        <item name="android:navigationBarColor">@color/ocean_bg</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

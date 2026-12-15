@@ -28,8 +28,12 @@ include(":app")
 include(":glasskit")
 // Launcher rails contract (AIDL, parcelables, client and server bases), used by :app and the launcher.
 include(":launcher-contracts")
-// Official builds: the companion launcher lives in the private overlay.
-if (file("private/launcher/build.gradle.kts").isFile) {
+// Oceandrive fork: OceanLauncher (open-source home launcher) replaces the private-overlay launcher.
+// Official builds keep their launcher in the private overlay when the fork module is absent.
+if (file("oceanlauncher/build.gradle.kts").isFile) {
+    include(":launcher")
+    project(":launcher").projectDir = file("oceanlauncher")
+} else if (file("private/launcher/build.gradle.kts").isFile) {
     include(":launcher")
     project(":launcher").projectDir = file("private/launcher")
 }
