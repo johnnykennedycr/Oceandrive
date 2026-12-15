@@ -22,9 +22,9 @@ android {
         applicationId = "com.overdrive.launcher"
         minSdk = 28
         targetSdk = 25
-        // The official launcher is versionCode 1; OceanLauncher starts above it.
-        versionCode = (project.findProperty("oceanlauncherVersionCode") as? String)?.toIntOrNull() ?: 2
-        versionName = (project.findProperty("oceanlauncherVersionName") as? String) ?: "0.1.0"
+        // The official launcher is versionCode 1; OceanLauncher starts above it and bumps per UI release.
+        versionCode = (project.findProperty("oceanlauncherVersionCode") as? String)?.toIntOrNull() ?: 3
+        versionName = (project.findProperty("oceanlauncherVersionName") as? String) ?: "0.2.0"
     }
 
     signingConfigs {
