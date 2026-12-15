@@ -2384,6 +2384,11 @@ public class HttpServer {
             return ExternalStorageApiHandler.handle(path, method, body, out);
         }
 
+        // OceanLauncher loopback helpers (own-app callers only, via AuthMiddleware)
+        if (path.startsWith("/api/launcher/")) {
+            if (LauncherStateApiHandler.handle(method, path, body, out)) return true;
+        }
+
         // 3D Vehicle Models API (download/persist user-selectable GLB models)
         if (path.startsWith("/api/models/")) {
             return ModelsApiHandler.handle(method, path, body, out);

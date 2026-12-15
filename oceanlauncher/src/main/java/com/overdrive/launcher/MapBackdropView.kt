@@ -1,4 +1,4 @@
-﻿package com.overdrive.launcher
+package com.overdrive.launcher
 
 import android.content.Context
 import android.graphics.Canvas

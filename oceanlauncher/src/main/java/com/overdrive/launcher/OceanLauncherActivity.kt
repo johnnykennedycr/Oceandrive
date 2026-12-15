@@ -1,18 +1,29 @@
-﻿package com.overdrive.launcher
+package com.overdrive.launcher
 
+import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.view.WindowManager
+import android.webkit.JavascriptInterface
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.GridLayout
 import android.widget.ImageView
@@ -21,9 +32,12 @@ import android.widget.ScrollView
 import android.widget.Space
 import android.widget.TextView
 import android.widget.Toast
-import androidx.core.content.ContextCompat
 import com.overdrive.rails.RailsClient
+import com.overdrive.rails.VehicleCommand
 import com.overdrive.rails.VehicleSnapshot
+import com.overdrive.rails.panes.PaneApp
+import com.overdrive.rails.panes.PaneState
+import com.overdrive.rails.panes.PanesContract
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -33,8 +47,9 @@ import java.util.Locale
 import java.util.concurrent.Executors
 
 /**
- * OceanLauncher home: a minimalist dashboard inspired by modern car UIs (left car stage,
- * right map/media/climate cards, bottom dock, slide-up app drawer). Original implementation.
+ * OceanLauncher home (v0.3): left sidebar with clock, climate, screen keys and favorite apps;
+ * 3D vehicle model from OverDrive's car models; right zone hosts Waze (embedded pane) or the
+ * connected phone projection (Android Auto / CarPlay, full right zone), with selectable media app.
  */
 class OceanLauncherActivity : Activity() {
 
@@ -43,25 +58,52 @@ class OceanLauncherActivity : Activity() {
     private lateinit var rails: RailsClient
     private lateinit var root: FrameLayout
 
+    // Sidebar
+    private lateinit var sidebar: LinearLayout
     private lateinit var clockView: TextView
     private lateinit var dateView: TextView
-    private lateinit var railsStateView: TextView
-    private lateinit var blindSpotToggle: TextView
+    private lateinit var tempValue: TextView
+    private lateinit var fanValue: TextView
+    private lateinit var recircBtn: TextView
+    private lateinit var tempMinus: TextView
+    private lateinit var tempPlus: TextView
+    private lateinit var fanMinus: TextView
+    private lateinit var fanPlus: TextView
+    private lateinit var backBtn: ImageView
+    private lateinit var homeBtn: ImageView
+    private lateinit var settingsBtn: ImageView
+    private lateinit var appsButton: ImageView
+    private val favViews = mutableListOf<ImageView>()
+    private val sidebarStepButtons = mutableListOf<TextView>()
+    private val sidebarLabelViews = mutableListOf<TextView>()
+    private val sidebarIconButtons = mutableListOf<ImageView>()
 
+    // Car stage
     private lateinit var carStage: CarStageView
-    private lateinit var mapBackdrop: MapBackdropView
+    private lateinit var carWebContainer: FrameLayout
+    private lateinit var carWeb: WebView
     private lateinit var gearChips: List<TextView>
     private lateinit var batteryView: TextView
+    private lateinit var blindSpotToggle: TextView
     private lateinit var speedView: TextView
     private lateinit var speedUnit: TextView
     private lateinit var leftArrow: TextView
     private lateinit var rightArrow: TextView
     private lateinit var bsBanner: TextView
+
+    // Right zone
+    private lateinit var rightZone: FrameLayout
+    private lateinit var rightContent: LinearLayout
+    private lateinit var mapCard: FrameLayout
+    private lateinit var mapBackdrop: MapBackdropView
     private lateinit var mapBadge: TextView
     private lateinit var mapHint: TextView
-
+    private lateinit var wazePaneView: PaneSurfaceView
+    private lateinit var projPaneView: PaneSurfaceView
     private lateinit var mediaCard: LinearLayout
     private lateinit var mediaLabel: TextView
+    private lateinit var mediaChange: TextView
+    private lateinit var mediaIcon: ImageView
     private lateinit var mediaTitle: TextView
     private lateinit var mediaSub: TextView
     private lateinit var climateCard: LinearLayout
@@ -69,14 +111,7 @@ class OceanLauncherActivity : Activity() {
     private lateinit var climateValue: TextView
     private lateinit var climateSub: TextView
 
-    private lateinit var dock: LinearLayout
-    private lateinit var dockApps: LinearLayout
-    private val dockIcons = mutableListOf<ImageView>()
-    private lateinit var appsButton: ImageView
-    private lateinit var homeButton: ImageView
-    private lateinit var dockTemp: TextView
-    private lateinit var dockFan: TextView
-
+    // Drawer
     private lateinit var drawerOverlay: FrameLayout
     private lateinit var drawerPanel: LinearLayout
     private lateinit var drawerTitle: TextView
@@ -84,10 +119,20 @@ class OceanLauncherActivity : Activity() {
     private lateinit var appsGrid: GridLayout
     private val appNameViews = mutableListOf<TextView>()
     private var installedApps: List<AppEntry> = emptyList()
+    private var selectedMedia: AppEntry? = null
 
     private var palette = DashPalettes.night
     private var isNight = true
 
+    // 3D car
+    private var webViewReady = false
+    private var car3dReady = false
+    private var car3dFailed = false
+    private var car3dAttempts = 0
+    private var carModelId = "dolphin"
+    private var carColorHex = "#E8E8EC"
+
+    // Vehicle state
     @Volatile private var daemonBlindSpotEnabled = false
     private var lastLeft = false
     private var lastRight = false
@@ -95,13 +140,52 @@ class OceanLauncherActivity : Activity() {
     private var lastBsdRight = false
     private var lastGear = VehicleSnapshot.UNKNOWN
     private var lastCharging = false
+    private var lastClimateZones = VehicleSnapshot.UNKNOWN
+    private var lastRecircOn = false
+    private var lastTempShort = "--\u00B0"
+    private var lastFanShort = "--"
+    private var lastClimateValue = "--"
+    private var lastClimateSub = "Toque para abrir o OverDrive"
+
+    // Panes / projection
+    private var paneController: EmbeddedPaneController? = null
+    private var wazeSlot: EmbeddedPaneController.Slot? = null
+    private var projSlot: EmbeddedPaneController.Slot? = null
+    private var wazeAvailable = false
+    private var wazePaneFailed = false
+    private var projPaneFailed = false
+    @Volatile private var projectionMode = "none"
 
     private val io = Executors.newSingleThreadExecutor()
     private val handler = Handler(Looper.getMainLooper())
+
     private val clockTick = object : Runnable {
         override fun run() {
             updateClock()
             handler.postDelayed(this, 15_000L)
+        }
+    }
+
+    private val car3dTimeout = Runnable { if (!car3dReady) onCar3dFailed("timeout") }
+
+    private val car3dRetry = Runnable {
+        if (!car3dReady && !webViewReady && car3dAttempts < 4) loadCar3dPage()
+    }
+
+    private val projectionTick = object : Runnable {
+        override fun run() {
+            io.execute {
+                val mode = queryProjectionMode()
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (mode != projectionMode) {
+                        projectionMode = mode
+                        projPaneFailed = false
+                        updateRightZoneMode()
+                    }
+                }
+            }
+            handler.postDelayed(this, 4000L)
         }
     }
 
@@ -110,31 +194,53 @@ class OceanLauncherActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        applyImmersive()
         rails = (application as OceanLauncherApp).rails
         setContentView(buildUi())
         applyPalette()
+        setupCar3d()
+        setupPanes()
         rails.addStateListener(stateListener)
         rails.addSnapshotListener(snapshotListener)
     }
 
     override fun onStart() {
         super.onStart()
+        applyImmersive()
         rails.connect()
         refreshApps()
         refreshBlindSpotStatus()
+        wazePaneFailed = false
+        projPaneFailed = false
+        updateRightZoneMode()
+        if (car3dFailed) handler.postDelayed(car3dRetry, 2500L)
         handler.removeCallbacks(clockTick)
         handler.post(clockTick)
+        handler.removeCallbacks(projectionTick)
+        handler.post(projectionTick)
     }
 
     override fun onStop() {
         super.onStop()
         handler.removeCallbacks(clockTick)
+        handler.removeCallbacks(projectionTick)
+        handler.removeCallbacks(car3dRetry)
         rails.disconnect()
+        paneController?.releaseAll(PanesContract.RELEASE_KEEP_APP)
     }
 
     override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
         rails.removeSnapshotListener(snapshotListener)
         rails.removeStateListener(stateListener)
+        paneController?.destroy()
+        paneController = null
+        try {
+            carWeb.removeJavascriptInterface("OceanCar")
+            carWebContainer.removeView(carWeb)
+            carWeb.destroy()
+        } catch (_: Throwable) {
+        }
         io.shutdownNow()
         super.onDestroy()
     }
@@ -144,7 +250,31 @@ class OceanLauncherActivity : Activity() {
         if (::drawerOverlay.isInitialized && drawerOverlay.visibility == View.VISIBLE) {
             toggleDrawer()
         } else {
-            super.onBackPressed()
+            moveTaskToBack(true)
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) applyImmersive()
+    }
+
+    private fun applyImmersive() {
+        try {
+            window.setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN, WindowManager.LayoutParams.FLAG_FULLSCREEN)
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            window.statusBarColor = Color.TRANSPARENT
+            window.navigationBarColor = Color.TRANSPARENT
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = (
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                    View.SYSTEM_UI_FLAG_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                    View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                )
+        } catch (_: Throwable) {
         }
     }
 
@@ -163,99 +293,255 @@ class OceanLauncherActivity : Activity() {
     private fun updateClock() {
         val now = Date()
         clockView.text = SimpleDateFormat("HH:mm", Locale.getDefault()).format(now)
-        dateView.text = SimpleDateFormat("EEE, d MMM", Locale.getDefault()).format(now)
+        dateView.text = SimpleDateFormat("EEE, dd", Locale.getDefault()).format(now).uppercase(Locale.getDefault())
     }
 
-    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ UI construction â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // ---------------------------------------------------------------- UI build
+
+    private fun makeIconButton(resId: Int, sizeDp: Int, padDp: Int, onClick: () -> Unit): ImageView =
+        ImageView(this).apply {
+            setImageResource(resId)
+            setPadding(dp(padDp), dp(padDp), dp(padDp), dp(padDp))
+            setOnClickListener { onClick() }
+        }
+
+    private fun makeStepButton(label: String, onClick: () -> Unit): TextView =
+        TextView(this).apply {
+            text = label
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setOnClickListener { onClick() }
+        }
 
     private fun buildUi(): View {
         root = FrameLayout(this)
-
-        val dashboard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(12), dp(20), dp(14))
-        }
-        root.addView(dashboard, FrameLayout.LayoutParams(
+        val body = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        root.addView(body, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
         ))
 
-        // â”€â”€ Top bar â”€â”€
-        val topBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        // ----- Left sidebar -----
+        sidebar = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(7), dp(12), dp(7), dp(10))
         }
+        body.addView(sidebar, LinearLayout.LayoutParams(dp(118), LinearLayout.LayoutParams.MATCH_PARENT))
+
         clockView = TextView(this).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f)
             setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
         }
+        sidebar.addView(clockView, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
         dateView = TextView(this).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setPadding(dp(10), dp(2), 0, 0)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(1), 0, 0)
         }
-        topBar.addView(clockView)
-        topBar.addView(dateView)
-        topBar.addView(Space(this), LinearLayout.LayoutParams(0, 1, 1f))
-        railsStateView = TextView(this).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
-            setPadding(0, 0, dp(10), 0)
-            text = "OverDrive: conectando..."
-        }
-        topBar.addView(railsStateView)
-        blindSpotToggle = TextView(this).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            setTypeface(typeface, Typeface.BOLD)
-            setPadding(dp(12), dp(7), dp(12), dp(7))
-            setOnClickListener { setBlindSpotEnabled(!daemonBlindSpotEnabled) }
-        }
-        topBar.addView(blindSpotToggle)
-        dashboard.addView(topBar, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        sidebar.addView(dateView, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ))
 
-        // â”€â”€ Main area: car stage (left) + right column â”€â”€
-        val mainArea = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        dashboard.addView(mainArea, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
-        ).apply { topMargin = dp(12); bottomMargin = dp(12) })
+        val climateCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+        sidebar.addView(climateCol, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(12) })
 
-        // Left: car stage.
+        val tempLabel = TextView(this).apply {
+            text = "TEMP"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
+            letterSpacing = 0.1f
+            gravity = Gravity.CENTER
+        }
+        sidebarLabelViews.add(tempLabel)
+        climateCol.addView(tempLabel, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+        val tempRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        climateCol.addView(tempRow, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(2) })
+        tempMinus = makeStepButton("-") { stepTemperature(-1f) }
+        tempValue = TextView(this).apply {
+            text = "--\u00B0"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+        }
+        tempPlus = makeStepButton("+") { stepTemperature(1f) }
+        tempRow.addView(tempMinus, LinearLayout.LayoutParams(dp(31), dp(32)))
+        tempRow.addView(tempValue, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        tempRow.addView(tempPlus, LinearLayout.LayoutParams(dp(31), dp(32)))
+
+        val fanLabel = TextView(this).apply {
+            text = "VENT"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
+            letterSpacing = 0.1f
+            gravity = Gravity.CENTER
+        }
+        sidebarLabelViews.add(fanLabel)
+        climateCol.addView(fanLabel, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(8) })
+        val fanRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        climateCol.addView(fanRow, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(2) })
+        fanMinus = makeStepButton("-") { stepFan(-1) }
+        fanValue = TextView(this).apply {
+            text = "--"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+        }
+        fanPlus = makeStepButton("+") { stepFan(1) }
+        fanRow.addView(fanMinus, LinearLayout.LayoutParams(dp(31), dp(32)))
+        fanRow.addView(fanValue, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        fanRow.addView(fanPlus, LinearLayout.LayoutParams(dp(31), dp(32)))
+
+        recircBtn = TextView(this).apply {
+            text = "RECIRC"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(7), 0, dp(7))
+            setOnClickListener { toggleRecirc() }
+        }
+        climateCol.addView(recircBtn, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(8) })
+        sidebarStepButtons.addAll(listOf(tempMinus, tempPlus, fanMinus, fanPlus))
+
+        sidebar.addView(Space(this), LinearLayout.LayoutParams(1, 0, 1f))
+
+        val screenRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        sidebar.addView(screenRow, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+        backBtn = makeIconButton(R.drawable.ic_back, 32, 7) {
+            if (::drawerOverlay.isInitialized && drawerOverlay.visibility == View.VISIBLE) toggleDrawer() else moveTaskToBack(true)
+        }
+        homeBtn = makeIconButton(R.drawable.ic_home, 32, 7) { goHome() }
+        settingsBtn = makeIconButton(R.drawable.ic_settings, 32, 7) { openCarSettings() }
+        screenRow.addView(backBtn, LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(4) })
+        screenRow.addView(homeBtn, LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(4) })
+        screenRow.addView(settingsBtn, LinearLayout.LayoutParams(dp(32), dp(32)))
+        sidebarIconButtons.addAll(listOf(backBtn, homeBtn, settingsBtn))
+
+        val favGrid = GridLayout(this).apply {
+            columnCount = 2
+            useDefaultMargins = false
+            alignmentMode = GridLayout.ALIGN_BOUNDS
+        }
+        sidebar.addView(favGrid, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(10) })
+        for (i in 0 until 4) {
+            val iv = ImageView(this).apply {
+                setPadding(dp(7), dp(7), dp(7), dp(7))
+                visibility = View.INVISIBLE
+            }
+            favViews.add(iv)
+            favGrid.addView(iv, GridLayout.LayoutParams().apply {
+                width = dp(46)
+                height = dp(40)
+                setMargins(dp(2), dp(2), dp(2), dp(2))
+            })
+        }
+        appsButton = makeIconButton(R.drawable.ic_apps, 46, 12) { toggleDrawer() }
+        sidebar.addView(appsButton, LinearLayout.LayoutParams(dp(46), dp(46)).apply { topMargin = dp(8) })
+        sidebarIconButtons.add(appsButton)
+
+        // ----- Content area -----
+        val content = FrameLayout(this)
+        body.addView(content, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
+        val contentPad = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+        }
+        content.addView(contentPad, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+        val mainArea = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        contentPad.addView(mainArea, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT
+        ))
+
+        // Car zone
         val carZone = FrameLayout(this)
-        mainArea.addView(carZone, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.38f).apply {
+        mainArea.addView(carZone, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.40f).apply {
             marginEnd = dp(12)
         })
         carStage = CarStageView(this)
         carZone.addView(carStage, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
         ))
+        carStage.visibility = View.GONE
+
+        carWebContainer = FrameLayout(this).apply { clipToOutline = true }
+        carZone.addView(carWebContainer, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+        carWeb = WebView(this)
+        carWebContainer.addView(carWeb, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
+        ))
 
         val carTop = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), 0)
+        }
+        val carTopRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), dp(12), dp(14), 0)
         }
         gearChips = listOf("P", "R", "N", "D").map { label ->
             TextView(this).apply {
                 text = label
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
                 setTypeface(typeface, Typeface.BOLD)
                 gravity = Gravity.CENTER
-                setPadding(dp(8), dp(4), dp(8), dp(4))
+                setPadding(dp(7), dp(3), dp(7), dp(3))
             }
         }
         gearChips.forEach { chip ->
-            carTop.addView(chip, LinearLayout.LayoutParams(
+            carTopRow.addView(chip, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { marginEnd = dp(4) })
         }
-        carTop.addView(Space(this), LinearLayout.LayoutParams(0, 1, 1f))
+        carTopRow.addView(Space(this), LinearLayout.LayoutParams(0, 1, 1f))
         batteryView = TextView(this).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             setTypeface(typeface, Typeface.BOLD)
             text = "--%"
         }
-        carTop.addView(batteryView)
+        carTopRow.addView(batteryView)
+        carTop.addView(carTopRow, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+        val carTopRow2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+        }
+        blindSpotToggle = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(dp(9), dp(5), dp(9), dp(5))
+            setOnClickListener { setBlindSpotEnabled(!daemonBlindSpotEnabled) }
+        }
+        carTopRow2.addView(blindSpotToggle, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(6) })
+        carTop.addView(carTopRow2, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
         carZone.addView(carTop, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP
         ))
@@ -263,38 +549,32 @@ class OceanLauncherActivity : Activity() {
         val carBottom = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.BOTTOM
-            setPadding(dp(16), 0, dp(16), dp(12))
+            setPadding(dp(14), 0, dp(14), dp(12))
         }
-        val speedBox = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.BOTTOM
-        }
+        val speedBox = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.BOTTOM }
         speedView = TextView(this).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 44f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 40f)
             setTypeface(typeface, Typeface.BOLD)
             text = "--"
         }
         speedUnit = TextView(this).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             text = "km/h"
-            setPadding(dp(4), 0, 0, dp(8))
+            setPadding(dp(4), 0, 0, dp(7))
         }
         speedBox.addView(speedView)
         speedBox.addView(speedUnit)
         carBottom.addView(speedBox, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        val arrowsBox = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
+        val arrowsBox = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         leftArrow = TextView(this).apply {
-            text = "â—€"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
-            setPadding(dp(6), dp(2), dp(6), dp(2))
+            text = "\u25C0"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            setPadding(dp(5), dp(2), dp(5), dp(2))
         }
         rightArrow = TextView(this).apply {
-            text = "â–¶"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
-            setPadding(dp(6), dp(2), dp(6), dp(2))
+            text = "\u25B6"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            setPadding(dp(5), dp(2), dp(5), dp(2))
         }
         arrowsBox.addView(leftArrow)
         arrowsBox.addView(rightArrow)
@@ -304,26 +584,30 @@ class OceanLauncherActivity : Activity() {
         ))
 
         bsBanner = TextView(this).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
             setTypeface(typeface, Typeface.BOLD)
-            setPadding(dp(10), dp(5), dp(10), dp(5))
+            setPadding(dp(9), dp(5), dp(9), dp(5))
             visibility = View.GONE
             gravity = Gravity.CENTER
         }
         carZone.addView(bsBanner, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
             Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-        ).apply { bottomMargin = dp(86) })
+        ).apply { bottomMargin = dp(78) })
 
-        // Right column: map card + media/climate cards.
-        val rightZone = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        mainArea.addView(rightZone, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.62f))
+        // Right zone: rightContent (map + media/climate) or projection pane.
+        rightZone = FrameLayout(this)
+        mainArea.addView(rightZone, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.60f))
+        rightContent = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        rightZone.addView(rightContent, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
+        ))
 
-        val mapCard = FrameLayout(this).apply {
+        mapCard = FrameLayout(this).apply {
             isClickable = true
             setOnClickListener { openMapOrDrawer() }
         }
-        rightZone.addView(mapCard, LinearLayout.LayoutParams(
+        rightContent.addView(mapCard, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
         ).apply { bottomMargin = dp(12) })
         mapBackdrop = MapBackdropView(this)
@@ -349,46 +633,79 @@ class OceanLauncherActivity : Activity() {
             FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
             Gravity.BOTTOM or Gravity.END
         ).apply { rightMargin = dp(14); bottomMargin = dp(14) })
-
-        val cardsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        rightZone.addView(cardsRow, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, dp(108)
+        wazePaneView = PaneSurfaceView(this).apply { visibility = View.GONE }
+        mapCard.addView(wazePaneView, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
         ))
 
-        // Media card.
+        val cardsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        rightContent.addView(cardsRow, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(104)
+        ))
+
+        // Media card (selectable media app)
         mediaCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(12))
+            setPadding(dp(14), dp(10), dp(14), dp(10))
             isClickable = true
-            setOnClickListener { toggleDrawer() }
+            setOnClickListener {
+                val app = selectedMedia
+                if (app != null) launchComponent(app.component) else showMediaPicker()
+            }
         }
         cardsRow.addView(mediaCard, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
             marginEnd = dp(12)
         })
+        val mediaTop = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         mediaLabel = TextView(this).apply {
-            text = "MÃDIA"
+            text = "M\u00CDDIA"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
             letterSpacing = 0.12f
         }
-        mediaCard.addView(mediaLabel)
-        mediaTitle = TextView(this).apply {
-            text = "Sem mÃ­dia tocando"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        mediaTop.addView(mediaLabel, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        mediaChange = TextView(this).apply {
+            text = "ALTERAR"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
             setTypeface(typeface, Typeface.BOLD)
+            setPadding(dp(8), dp(3), dp(8), dp(3))
+            setOnClickListener { showMediaPicker() }
+        }
+        mediaTop.addView(mediaChange)
+        mediaCard.addView(mediaTop, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+        val mediaBody = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             setPadding(0, dp(6), 0, 0)
         }
-        mediaCard.addView(mediaTitle)
-        mediaSub = TextView(this).apply {
-            text = "Toque para abrir os aplicativos"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            setPadding(0, dp(2), 0, 0)
+        mediaIcon = ImageView(this).apply { setImageResource(R.drawable.ic_apps) }
+        mediaBody.addView(mediaIcon, LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(8) })
+        val mediaTexts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        mediaTitle = TextView(this).apply {
+            text = "Escolher app de m\u00EDdia"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTypeface(typeface, Typeface.BOLD)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
         }
-        mediaCard.addView(mediaSub)
+        mediaSub = TextView(this).apply {
+            text = "Nenhum app selecionado"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        mediaTexts.addView(mediaTitle)
+        mediaTexts.addView(mediaSub)
+        mediaBody.addView(mediaTexts, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        mediaCard.addView(mediaBody, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
 
-        // Climate card.
+        // Climate card
         climateCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(12))
+            setPadding(dp(14), dp(10), dp(14), dp(10))
             isClickable = true
             setOnClickListener { openOverDriveApp() }
         }
@@ -401,72 +718,26 @@ class OceanLauncherActivity : Activity() {
         climateCard.addView(climateLabel)
         climateValue = TextView(this).apply {
             text = "--"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             setTypeface(typeface, Typeface.BOLD)
             setPadding(0, dp(6), 0, 0)
         }
         climateCard.addView(climateValue)
         climateSub = TextView(this).apply {
             text = "Toque para abrir o OverDrive"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
             setPadding(0, dp(2), 0, 0)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
         }
         climateCard.addView(climateSub)
 
-        // â”€â”€ Bottom dock â”€â”€
-        dock = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), 0, dp(12), 0)
-        }
-        dashboard.addView(dock, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, dp(76)
+        projPaneView = PaneSurfaceView(this).apply { visibility = View.GONE }
+        rightZone.addView(projPaneView, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
         ))
 
-        appsButton = ImageView(this).apply {
-            setImageResource(R.drawable.ic_apps)
-            setPadding(dp(13), dp(13), dp(13), dp(13))
-            setOnClickListener { toggleDrawer() }
-        }
-        dock.addView(appsButton, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(10) })
-
-        dockApps = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        dock.addView(dockApps, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-
-        val dockClimate = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(8), dp(4), dp(8), dp(4))
-        }
-        dockTemp = TextView(this).apply {
-            text = "--Â°"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
-            setTypeface(typeface, Typeface.BOLD)
-        }
-        dockFan = TextView(this).apply {
-            text = "Clima"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            setPadding(dp(8), 0, 0, 0)
-        }
-        dockClimate.addView(dockTemp)
-        dockClimate.addView(dockFan)
-        dock.addView(dockClimate, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { marginEnd = dp(8) })
-
-        homeButton = ImageView(this).apply {
-            setImageResource(R.drawable.ic_home)
-            setPadding(dp(12), dp(12), dp(12), dp(12))
-            setOnClickListener {
-                if (drawerOverlay.visibility == View.VISIBLE) toggleDrawer()
-            }
-        }
-        dock.addView(homeButton, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(6) })
-
-        // â”€â”€ App drawer overlay â”€â”€
+        // ----- App drawer overlay -----
         drawerOverlay = FrameLayout(this).apply {
             visibility = View.GONE
             isClickable = true
@@ -480,11 +751,7 @@ class OceanLauncherActivity : Activity() {
         drawerOverlay.addView(drawerPanel, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
         ).apply { setMargins(dp(28), dp(24), dp(28), dp(24)) })
-
-        val drawerHeader = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
+        val drawerHeader = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         drawerTitle = TextView(this).apply {
             text = "APLICATIVOS"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
@@ -502,7 +769,6 @@ class OceanLauncherActivity : Activity() {
         drawerPanel.addView(drawerHeader, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { bottomMargin = dp(12) })
-
         val drawerScroll = ScrollView(this)
         appsGrid = GridLayout(this).apply {
             columnCount = 6
@@ -522,60 +788,71 @@ class OceanLauncherActivity : Activity() {
         return root
     }
 
-    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ Theme â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // ---------------------------------------------------------------- Theme
 
     private fun applyPalette() {
         val p = palette
         root.setBackgroundColor(p.bg)
+        sidebar.setBackgroundColor(p.panel)
         clockView.setTextColor(p.text)
         dateView.setTextColor(p.textMuted)
-        railsStateView.setTextColor(p.textMuted)
+        for (l in sidebarLabelViews) l.setTextColor(p.textMuted)
+        tempValue.setTextColor(p.text)
+        fanValue.setTextColor(p.text)
+        for (b in sidebarStepButtons) {
+            b.background = roundRect(p.chipBg, 10)
+            b.setTextColor(p.text)
+        }
+        updateClimateViews()
+        for (b in sidebarIconButtons) {
+            b.background = roundRect(p.dockButton, 22)
+            b.setColorFilter(p.text)
+        }
+        for (f in favViews) f.background = roundRect(p.dockButton, 18)
+
+        carWebContainer.background = roundRect(p.panel, 24)
+        try {
+            carWeb.setBackgroundColor(p.panel)
+        } catch (_: Throwable) {
+        }
+        carStage.setPalette(p)
         updateBlindSpotToggle()
         updateGearChips()
-
         batteryView.setTextColor(p.text)
         speedView.setTextColor(p.text)
         speedUnit.setTextColor(p.textMuted)
-        leftArrow.setTextColor(if (lastLeft) p.warn else p.textMuted)
-        rightArrow.setTextColor(if (lastRight) p.warn else p.textMuted)
 
-        carStage.setPalette(p)
         mapBackdrop.setPalette(p)
         mapBadge.background = roundRect(p.chipBg, 12)
         mapBadge.setTextColor(p.text)
         mapHint.background = roundRect(p.chipBg, 12)
         mapHint.setTextColor(p.text)
-
         mediaCard.background = roundRect(p.panel, 18, p.panelStroke, 1)
         mediaLabel.setTextColor(p.textMuted)
+        mediaChange.background = roundRect(p.chipBg, 10)
+        mediaChange.setTextColor(p.textMuted)
         mediaTitle.setTextColor(p.text)
         mediaSub.setTextColor(p.textMuted)
-
+        updateMediaCard()
         climateCard.background = roundRect(p.panel, 18, p.panelStroke, 1)
         climateLabel.setTextColor(p.textMuted)
         climateValue.setTextColor(p.text)
         climateSub.setTextColor(p.textMuted)
 
-        dock.background = roundRect(p.dock, 24, p.panelStroke, 1)
-        appsButton.background = roundRect(p.dockButton, 24)
-        appsButton.setColorFilter(p.text)
-        homeButton.background = roundRect(p.dockButton, 24)
-        homeButton.setColorFilter(p.text)
-        dockTemp.setTextColor(p.text)
-        dockFan.setTextColor(p.textMuted)
-        for (icon in dockIcons) {
-            icon.background = roundRect(p.dockButton, 21)
-        }
-
-        for (nameView in appNameViews) nameView.setTextColor(p.text)
-
-        drawerOverlay.setBackgroundColor(if (p.night) 0xCC04060A.toInt() else 0xCC1E293B.toInt())
+        val overlayBg = if (p.night) 0xCC04060A.toInt() else 0xCC1E293B.toInt()
+        drawerOverlay.setBackgroundColor(overlayBg)
         drawerPanel.background = roundRect(p.panel, 24, p.panelStroke, 1)
         drawerTitle.setTextColor(p.text)
         drawerClose.background = roundRect(p.chipBg, 12)
         drawerClose.setTextColor(p.textMuted)
+        for (nameView in appNameViews) nameView.setTextColor(p.text)
 
+        paneController?.let { ctrl ->
+            wazeSlot?.let { ctrl.setBackdrop(it, p.panel) }
+            projSlot?.let { ctrl.setBackdrop(it, p.panel) }
+        }
         updateCarIndicators()
+        pushCar3dState(forceModel = false)
     }
 
     private fun updateGearChips() {
@@ -591,89 +868,274 @@ class OceanLauncherActivity : Activity() {
         }
     }
 
-    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ Apps & drawer â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
-    private fun refreshApps() {
-        val pm = packageManager
-        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val resolved = pm.queryIntentActivities(intent, 0)
-            .filter { it.activityInfo.packageName != packageName }
-            .sortedBy { it.loadLabel(pm).toString().lowercase(Locale.getDefault()) }
-        installedApps = resolved.take(90).map { ri ->
-            val component = ComponentName(ri.activityInfo.packageName, ri.activityInfo.name)
-            AppEntry(ri.loadLabel(pm).toString(), ri.loadIcon(pm), component)
-        }
-
-        // Dock shortcuts (first four apps).
-        dockApps.removeAllViews()
-        dockIcons.clear()
-        for (app in installedApps.take(4)) {
-            val icon = ImageView(this).apply {
-                setImageDrawable(app.icon)
-                background = roundRect(palette.dockButton, 21)
-                setPadding(dp(9), dp(9), dp(9), dp(9))
-                setOnClickListener { launchComponent(app.component) }
-            }
-            dockIcons.add(icon)
-            dockApps.addView(icon, LinearLayout.LayoutParams(dp(42), dp(42)).apply { marginEnd = dp(8) })
-        }
-
-        // App drawer grid.
-        appsGrid.removeAllViews()
-        appNameViews.clear()
-        val avail = (resources.displayMetrics.widthPixels - dp(140)).coerceAtLeast(dp(360))
-        val cellWidth = avail / appsGrid.columnCount
-        for (app in installedApps) {
-            val cell = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER_HORIZONTAL
-                setPadding(dp(4), dp(8), dp(4), dp(8))
-                setOnClickListener {
-                    toggleDrawer()
-                    launchComponent(app.component)
-                }
-            }
-            val icon = ImageView(this).apply {
-                setImageDrawable(app.icon)
-            }
-            cell.addView(icon, LinearLayout.LayoutParams(dp(48), dp(48)))
-            val name = TextView(this).apply {
-                text = app.label
-                setTextColor(palette.text)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                gravity = Gravity.CENTER_HORIZONTAL
-                maxLines = 1
-                ellipsize = android.text.TextUtils.TruncateAt.END
-                setPadding(0, dp(6), 0, 0)
-            }
-            appNameViews.add(name)
-            cell.addView(name, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ))
-            appsGrid.addView(cell, GridLayout.LayoutParams().apply {
-                width = cellWidth
-                height = LinearLayout.LayoutParams.WRAP_CONTENT
-            })
-        }
+    private fun updateClimateViews() {
+        if (!::tempValue.isInitialized) return
+        val p = palette
+        tempValue.text = lastTempShort
+        fanValue.text = lastFanShort
+        recircBtn.background = roundRect(if (lastRecircOn) p.accent else p.chipBg, 10)
+        recircBtn.setTextColor(if (lastRecircOn) p.accentOn else p.textMuted)
+        climateValue.text = lastClimateValue
+        climateSub.text = lastClimateSub
     }
 
-    private fun toggleDrawer() {
-        if (drawerOverlay.visibility == View.VISIBLE) {
-            drawerOverlay.visibility = View.GONE
-        } else {
-            drawerOverlay.visibility = View.VISIBLE
+    // ---------------------------------------------------------------- 3D car
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun setupCar3d() {
+        carWeb.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            allowFileAccess = true
+            mediaPlaybackRequiresUserGesture = false
         }
+        carWeb.isVerticalScrollBarEnabled = false
+        carWeb.isHorizontalScrollBarEnabled = false
+        carWeb.setBackgroundColor(palette.panel)
+        carWeb.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView?, url: String?) {
+                webViewReady = true
+                pushCar3dState(forceModel = true)
+            }
+
+            override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                if (request != null && request.isForMainFrame) onCar3dFailed("page error")
+            }
+        }
+        carWeb.addJavascriptInterface(CarBridge(), "OceanCar")
+        loadCar3dPage()
     }
 
-    private fun launchComponent(target: ComponentName) {
+    private fun loadCar3dPage() {
+        if (car3dAttempts >= 4) {
+            onCar3dFailed("retries exhausted")
+            return
+        }
+        car3dAttempts++
+        webViewReady = false
+        car3dFailed = false
+        handler.removeCallbacks(car3dTimeout)
+        handler.postDelayed(car3dTimeout, 25000L)
         try {
-            val intent = Intent().apply {
-                component = target
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-            }
-            startActivity(intent)
+            val html = assets.open("car3d.html").bufferedReader().use { it.readText() }
+            carWeb.loadDataWithBaseURL("http://127.0.0.1:8080/", html, "text/html", "utf-8", null)
         } catch (t: Throwable) {
-            Toast.makeText(this, "Nao foi possivel abrir: ${target.packageName}", Toast.LENGTH_SHORT).show()
+            onCar3dFailed("asset: ${t.message}")
+        }
+    }
+
+    private fun onCar3dReady() {
+        if (car3dReady || isFinishing) return
+        car3dReady = true
+        car3dFailed = false
+        handler.removeCallbacks(car3dTimeout)
+        carWebContainer.visibility = View.VISIBLE
+        carStage.visibility = View.GONE
+    }
+
+    private fun onCar3dFailed(message: String?) {
+        Log.w("OceanCar3D", "3D fallback: $message")
+        handler.removeCallbacks(car3dTimeout)
+        if (car3dReady) return
+        car3dFailed = true
+        webViewReady = false
+        carWebContainer.visibility = View.GONE
+        carStage.visibility = View.VISIBLE
+    }
+
+    inner class CarBridge {
+        @JavascriptInterface
+        fun onReady() {
+            runOnUiThread { onCar3dReady() }
+        }
+
+        @JavascriptInterface
+        fun onFailed(message: String?) {
+            runOnUiThread { onCar3dFailed(message) }
+        }
+    }
+
+    private fun evalJs(script: String) {
+        if (!webViewReady) return
+        try {
+            carWeb.evaluateJavascript(script, null)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun colorHex(argb: Int): String = String.format(Locale.US, "#%06X", argb and 0xFFFFFF)
+
+    private fun themeJson(): String {
+        val p = palette
+        val o = JSONObject()
+        o.put("panel", colorHex(p.panel))
+        o.put("panelAlt", colorHex(p.panelAlt))
+        o.put("road", colorHex(p.road))
+        o.put("lane", colorHex(p.lane))
+        o.put("accent", colorHex(p.accent))
+        o.put("night", p.night)
+        return o.toString()
+    }
+
+    private fun pushCar3dState(forceModel: Boolean) {
+        if (!webViewReady) return
+        val model = carModelId.ifBlank { "dolphin" }
+        val js = "window.setTheme(${themeJson()});" +
+            if (forceModel) {
+                "window.setCar(${JSONObject.quote(model)}, ${JSONObject.quote(carColorHex)});"
+            } else {
+                "window.setColor(${JSONObject.quote(carColorHex)});"
+            }
+        evalJs(js)
+    }
+
+    // ---------------------------------------------------------------- Panes / projection
+
+    private fun setupPanes() {
+        val ctrl = EmbeddedPaneController(this, rails) { key, state -> onPaneState(key, state) }
+        paneController = ctrl
+        val ws = ctrl.Slot("ocean-map", wazePaneView)
+        ctrl.register(ws)
+        wazeSlot = ws
+        val ps = ctrl.Slot("ocean-proj", projPaneView)
+        ctrl.register(ps)
+        projSlot = ps
+        ctrl.setBackdrop(ws, palette.panel)
+        ctrl.setBackdrop(ps, palette.panel)
+    }
+
+    private fun onPaneState(key: String, state: PaneState?) {
+        if (key.isEmpty()) return
+        val bad = state == null ||
+            state.phase == PanesContract.PHASE_FAILED ||
+            state.phase == PanesContract.PHASE_REFUSED ||
+            state.phase == PanesContract.PHASE_ENDED
+        if (!bad) return
+        if (key == "ocean-map") {
+            wazePaneFailed = true
+            wazePaneView.visibility = View.GONE
+            mapHint.visibility = View.VISIBLE
+            mapBadge.visibility = View.VISIBLE
+        } else if (key == "ocean-proj") {
+            projPaneFailed = true
+            projPaneView.visibility = View.GONE
+        }
+        updateRightZoneMode()
+    }
+
+    private fun projectionPackage(kind: String): String? {
+        val list = when (kind) {
+            "carplay" -> listOf("com.byd.carplay.ui", "com.ts.carplay.app")
+            "androidauto" -> listOf("com.byd.androidauto", "com.google.android.projection.sink", "com.ts.androidauto.app")
+            else -> emptyList()
+        }
+        return list.firstOrNull { isPackageInstalled(it) }
+    }
+
+    private fun isPackageInstalled(pkg: String): Boolean = try {
+        packageManager.getPackageInfo(pkg, 0)
+        true
+    } catch (t: Throwable) {
+        false
+    }
+
+    private fun updateRightZoneMode() {
+        if (!::rightContent.isInitialized) return
+        val ctrl = paneController ?: return
+        val p = palette
+        if (projectionMode != "none" && !projPaneFailed) {
+            val pkg = projectionPackage(projectionMode)
+            if (pkg != null) {
+                rightContent.visibility = View.GONE
+                projPaneView.visibility = View.VISIBLE
+                wazeSlot?.let { ctrl.setSlot(it, null, p.panel) }
+                val app = PaneApp(pkg, null).apply { flags = PanesContract.APP_PROJECTION_OK }
+                projSlot?.let { ctrl.setSlot(it, app, p.panel) }
+                return
+            }
+        }
+        rightContent.visibility = View.VISIBLE
+        projPaneView.visibility = View.GONE
+        projSlot?.let { ctrl.setSlot(it, null, p.panel) }
+        if (projectionMode == "none") projPaneFailed = false
+        if (wazeAvailable && !wazePaneFailed) {
+            wazeSlot?.let { ctrl.setSlot(it, PaneApp("com.waze", null), p.panel) }
+            mapHint.visibility = View.GONE
+            mapBadge.visibility = View.GONE
+        } else {
+            wazeSlot?.let { ctrl.setSlot(it, null, p.panel) }
+            wazePaneView.visibility = View.GONE
+            mapHint.visibility = View.VISIBLE
+            mapBadge.visibility = View.VISIBLE
+        }
+    }
+
+    private fun queryProjectionMode(): String {
+        return try {
+            val conn = (URL("http://127.0.0.1:8080/api/launcher/projection").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 1200
+                readTimeout = 1800
+                requestMethod = "GET"
+            }
+            try {
+                val code = conn.responseCode
+                if (code !in 200..299) return "none"
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                val v = JSONObject(body).optString("projection", "none")
+                if (v == "carplay" || v == "androidauto") v else "none"
+            } finally {
+                conn.disconnect()
+            }
+        } catch (t: Throwable) {
+            "none"
+        }
+    }
+
+    // ---------------------------------------------------------------- Navigation / actions
+
+    private fun goHome() {
+        try {
+            val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(i)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun openCarSettings() {
+        val candidates = listOf(
+            "com.byd.carsettings",
+            "com.byd.car.settings",
+            "com.byd.settings",
+            "com.byd.systemsettings",
+            "com.byd.autosettings",
+            "com.byd.vehiclesettings",
+            "com.byd.vehicle.settings"
+        )
+        for (pkg in candidates) {
+            if (launchPackage(pkg)) return
+        }
+        try {
+            val pm = packageManager
+            val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            val hit = pm.queryIntentActivities(intent, 0).firstOrNull { ri ->
+                val pkg = ri.activityInfo.packageName.lowercase(Locale.ROOT)
+                val label = ri.loadLabel(pm).toString().lowercase(Locale.getDefault())
+                pkg.startsWith("com.by") && (pkg.contains("setting") || label.contains("config") ||
+                    label.contains("setting") || label.contains("veiculo") || label.contains("ve\u00edculo") ||
+                    label.contains("vehicle"))
+            }
+            if (hit != null) {
+                launchComponent(ComponentName(hit.activityInfo.packageName, hit.activityInfo.name))
+                return
+            }
+        } catch (_: Throwable) {
+        }
+        if (!launchPackage("com.overdrive.app")) {
+            try {
+                startActivity(Intent(android.provider.Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -688,7 +1150,15 @@ class OceanLauncherActivity : Activity() {
         }
     }
 
+    private fun openOverDriveApp() {
+        if (!launchPackage("com.overdrive.app")) {
+            Toast.makeText(this, "OverDrive nao encontrado", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun openMapOrDrawer() {
+        if (projectionMode != "none" && !projPaneFailed) return
+        if (wazeAvailable && !wazePaneFailed) return
         val candidates = listOf(
             "com.waze",
             "com.google.android.apps.maps",
@@ -710,13 +1180,160 @@ class OceanLauncherActivity : Activity() {
         toggleDrawer()
     }
 
-    private fun openOverDriveApp() {
-        if (!launchPackage("com.overdrive.app")) {
-            Toast.makeText(this, "OverDrive nao encontrado", Toast.LENGTH_SHORT).show()
+    // ---------------------------------------------------------------- Climate commands
+
+    private fun stepTemperature(delta: Float) {
+        val zone = if (lastClimateZones == 2) 1 else 0
+        val c = VehicleCommand(VehicleCommand.CLIMATE_STEP_TEMP)
+        c.intArg = zone
+        c.floatArg = delta
+        try {
+            rails.command(c, null)
+        } catch (_: Throwable) {
         }
     }
 
-    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ Rails & vehicle state â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    private fun stepFan(delta: Int) {
+        val c = VehicleCommand(VehicleCommand.CLIMATE_STEP_FAN)
+        c.intArg = delta
+        try {
+            rails.command(c, null)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun toggleRecirc() {
+        try {
+            rails.command(VehicleCommand.climateSwitch(VehicleCommand.CLIMATE_SET_RECIRC, !lastRecircOn), null)
+        } catch (_: Throwable) {
+        }
+    }
+
+    // ---------------------------------------------------------------- Apps / drawer / media
+
+    private fun refreshApps() {
+        val pm = packageManager
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val resolved = pm.queryIntentActivities(intent, 0)
+            .filter { it.activityInfo.packageName != packageName }
+            .sortedBy { it.loadLabel(pm).toString().lowercase(Locale.getDefault()) }
+        installedApps = resolved.take(90).map { ri ->
+            val component = ComponentName(ri.activityInfo.packageName, ri.activityInfo.name)
+            AppEntry(ri.loadLabel(pm).toString(), ri.loadIcon(pm), component)
+        }
+        wazeAvailable = isPackageInstalled("com.waze")
+
+        // Sidebar favorites: first four apps.
+        for (i in 0 until 4) {
+            val view = favViews[i]
+            val app = installedApps.getOrNull(i)
+            if (app == null) {
+                view.visibility = View.INVISIBLE
+                view.setOnClickListener(null)
+            } else {
+                view.visibility = View.VISIBLE
+                view.setImageDrawable(app.icon)
+                view.setColorFilter(null)
+                view.setOnClickListener { launchComponent(app.component) }
+            }
+        }
+
+        // Media selection restore.
+        val saved = getSharedPreferences("ocean_launcher", MODE_PRIVATE).getString("media_app", null)
+        selectedMedia = if (saved.isNullOrEmpty()) null else {
+            val comp = ComponentName.unflattenFromString(saved)
+            installedApps.firstOrNull { it.component == comp }
+        }
+        updateMediaCard()
+
+        // Drawer grid.
+        appsGrid.removeAllViews()
+        appNameViews.clear()
+        val avail = (resources.displayMetrics.widthPixels - dp(102)).coerceAtLeast(dp(360))
+        val cellWidth = avail / appsGrid.columnCount
+        for (app in installedApps) {
+            val cell = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding(dp(4), dp(8), dp(4), dp(8))
+                setOnClickListener {
+                    toggleDrawer()
+                    launchComponent(app.component)
+                }
+            }
+            val icon = ImageView(this).apply { setImageDrawable(app.icon) }
+            cell.addView(icon, LinearLayout.LayoutParams(dp(48), dp(48)))
+            val name = TextView(this).apply {
+                text = app.label
+                setTextColor(palette.text)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                gravity = Gravity.CENTER_HORIZONTAL
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setPadding(0, dp(6), 0, 0)
+            }
+            appNameViews.add(name)
+            cell.addView(name, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ))
+            appsGrid.addView(cell, GridLayout.LayoutParams().apply {
+                width = cellWidth
+                height = LinearLayout.LayoutParams.WRAP_CONTENT
+            })
+        }
+    }
+
+    private fun updateMediaCard() {
+        if (!::mediaTitle.isInitialized) return
+        val p = palette
+        val app = selectedMedia
+        if (app == null) {
+            mediaTitle.text = "Escolher app de m\u00EDdia"
+            mediaSub.text = "Nenhum app selecionado"
+            mediaIcon.setImageResource(R.drawable.ic_apps)
+            mediaIcon.setColorFilter(p.textMuted)
+        } else {
+            mediaTitle.text = app.label
+            mediaSub.text = "Toque para abrir"
+            mediaIcon.setImageDrawable(app.icon)
+            mediaIcon.clearColorFilter()
+        }
+    }
+
+    private fun showMediaPicker() {
+        val apps = installedApps
+        if (apps.isEmpty()) return
+        val labels = apps.map { it.label }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("App de m\u00EDdia")
+            .setItems(labels) { _, which ->
+                val app = apps.getOrNull(which) ?: return@setItems
+                selectedMedia = app
+                getSharedPreferences("ocean_launcher", MODE_PRIVATE).edit()
+                    .putString("media_app", app.component.flattenToString()).apply()
+                updateMediaCard()
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun toggleDrawer() {
+        drawerOverlay.visibility = if (drawerOverlay.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+    }
+
+    private fun launchComponent(target: ComponentName) {
+        try {
+            val intent = Intent().apply {
+                component = target
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            }
+            startActivity(intent)
+        } catch (t: Throwable) {
+            Toast.makeText(this, "Nao foi possivel abrir: ${target.packageName}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    // ---------------------------------------------------------------- Rails / vehicle
 
     private fun renderRailsState(state: RailsClient.State, reason: Int) {
         val text = when (state) {
@@ -731,15 +1348,21 @@ class OceanLauncherActivity : Activity() {
             }
             else -> "OverDrive desconectado"
         }
-        railsStateView.text = text
+        if (state == RailsClient.State.CONNECTED && car3dFailed && !car3dReady) {
+            handler.removeCallbacks(car3dRetry)
+            handler.postDelayed(car3dRetry, 3000L)
+        }
+        lastRailsText = text
     }
+
+    private var lastRailsText = ""
 
     private fun updateBlindSpotToggle() {
         if (!::blindSpotToggle.isInitialized) return
         val p = palette
         val on = daemonBlindSpotEnabled
         blindSpotToggle.text = if (on) "Ponto cego: ATIVO" else "Ponto cego: DESATIVADO"
-        blindSpotToggle.background = roundRect(if (on) p.accent else p.chipBg, 16)
+        blindSpotToggle.background = roundRect(if (on) p.accent else p.chipBg, 14)
         blindSpotToggle.setTextColor(if (on) p.accentOn else p.textMuted)
     }
 
@@ -759,7 +1382,7 @@ class OceanLauncherActivity : Activity() {
         updateGearChips()
         speedView.text = if (s.speedKmh.isNaN()) "--" else s.speedKmh.toInt().toString()
         batteryView.text = if (s.socPct.isNaN()) "--%" else {
-            val range = if (s.rangeKm == VehicleSnapshot.UNKNOWN) "" else " Â· ${s.rangeKm} km"
+            val range = if (s.rangeKm == VehicleSnapshot.UNKNOWN) "" else " \u00B7 ${s.rangeKm} km"
             "${s.socPct.toInt()}%$range"
         }
 
@@ -769,19 +1392,37 @@ class OceanLauncherActivity : Activity() {
         lastBsdRight = s.bsdRight != VehicleSnapshot.UNKNOWN && s.bsdRight > 0
         lastCharging = s.chargeState == VehicleSnapshot.CHARGE_CHARGING
 
-        // Climate card + dock readout.
-        val tempStr = if (s.driverTempC.isNaN()) "--Â°C" else String.format(Locale.US, "%.0fÂ°C", s.driverTempC)
-        val fanStr = if (s.fanLevel == VehicleSnapshot.UNKNOWN) "Vent --" else "Vent ${s.fanLevel}"
-        climateValue.text = when (s.climateOn) {
-            VehicleSnapshot.YES -> "$tempStr Â· $fanStr"
+        // 3D car model id and paint colour from the core snapshot.
+        val mid = s.modelId?.takeIf { it.isNotBlank() } ?: "dolphin"
+        val hex = if (s.paintArgb != 0) colorHex(s.paintArgb) else "#E8E8EC"
+        if (mid != carModelId || hex != carColorHex) {
+            val modelChanged = mid != carModelId
+            carModelId = mid
+            carColorHex = hex
+            if (webViewReady) {
+                if (modelChanged) {
+                    evalJs("window.setCar(${JSONObject.quote(carModelId)}, ${JSONObject.quote(carColorHex)});")
+                } else {
+                    evalJs("window.setColor(${JSONObject.quote(carColorHex)});")
+                }
+            }
+        }
+
+        // Climate values (sidebar + right card).
+        lastClimateZones = s.climateZones
+        lastRecircOn = s.recirc == VehicleSnapshot.YES
+        val tempStr = if (s.driverTempC.isNaN()) "--\u00B0C" else String.format(Locale.US, "%.0f\u00B0C", s.driverTempC)
+        lastTempShort = if (s.driverTempC.isNaN()) "--\u00B0" else String.format(Locale.US, "%.0f\u00B0", s.driverTempC)
+        lastFanShort = if (s.fanLevel == VehicleSnapshot.UNKNOWN) "--" else s.fanLevel.toString()
+        val fanLabel = if (s.fanLevel == VehicleSnapshot.UNKNOWN) "Vent --" else "Vent ${s.fanLevel}"
+        lastClimateValue = when (s.climateOn) {
+            VehicleSnapshot.YES -> "$tempStr \u00B7 $fanLabel"
             VehicleSnapshot.NO -> "Desligado"
             else -> "--"
         }
-        val cabinStr = if (s.cabinTempC.isNaN()) "Clima do carro" else String.format(Locale.US, "Cabine %.0fÂ°C", s.cabinTempC)
-        climateSub.text = "$cabinStr Â· toque para ajustar"
-        dockTemp.text = if (s.climateOn == VehicleSnapshot.NO) "OFF" else tempStr
-        dockFan.text = if (s.climateOn == VehicleSnapshot.YES) fanStr else "Clima"
-
+        val cabinStr = if (s.cabinTempC.isNaN()) "Clima do carro" else String.format(Locale.US, "Cabine %.0f\u00B0C", s.cabinTempC)
+        lastClimateSub = "$cabinStr \u00B7 toque para ajustar"
+        updateClimateViews()
         updateCarIndicators()
     }
 
@@ -801,7 +1442,7 @@ class OceanLauncherActivity : Activity() {
             }
             val alert = (onlyLeft && lastBsdLeft) || (onlyRight && lastBsdRight) ||
                 (!onlyLeft && !onlyRight && (lastBsdLeft || lastBsdRight))
-            bsBanner.text = "PONTO CEGO Â· $side"
+            bsBanner.text = "PONTO CEGO \u00B7 $side"
             bsBanner.background = roundRect(if (alert) p.danger else p.warn, 14)
             bsBanner.setTextColor(if (alert) Color.WHITE else Color.parseColor("#1B1300"))
         } else {
@@ -813,7 +1454,7 @@ class OceanLauncherActivity : Activity() {
     private fun isLampOn(s: VehicleSnapshot, bit: Int): Boolean =
         (s.lampsKnown and bit) != 0 && (s.lamps and bit) != 0
 
-    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ Blind-spot daemon toggle â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // ---------------------------------------------------------------- Blind-spot daemon toggle
 
     private fun refreshBlindSpotStatus() {
         io.execute {
