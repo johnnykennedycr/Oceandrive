@@ -85,7 +85,14 @@ class CustomiseOverlay(
         }
         side.addView(context.textView("Personalizar", 22f, look.text, bold = true))
         side.addView(context.textView("Ajuste o visual, os modos e a Home", 11f, look.textMuted).apply {
-            setPadding(0, context.dp(3), 0, context.dp(16))
+            setPadding(0, context.dp(3), 0, context.dp(4))
+        })
+        val versionLabel = try {
+            val pkg = context.packageManager.getPackageInfo(context.packageName, 0)
+            "OceanLauncher ${pkg.versionName ?: pkg.longVersionCode.toString()} (${pkg.longVersionCode})"
+        } catch (_: Throwable) { "OceanLauncher" }
+        side.addView(context.textView(versionLabel, 10f, look.textMuted).apply {
+            setPadding(0, 0, 0, context.dp(14))
         })
         navList = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         val navScroll = ScrollView(context).apply {

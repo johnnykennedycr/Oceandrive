@@ -115,6 +115,7 @@ class OverdriveApplication : Application() {
         // receivers and a second 60s re-assert timer, doubling the relay POSTs for
         // values the daemon already has. Same idiom as BydDataCollector.
         if (packageName == android.app.Application.getProcessName()) {
+            try { com.overdrive.app.rails.bundle.LauncherAutoSync.maybeSync(this) } catch (_: Throwable) {}
             com.overdrive.app.launcher.adb.AdbRecoveryManager.start(this)
             // BYD100F: the proximity monitors reflect on hidden Bluetooth and BYD APIs. After a cold
             // start (e.g. a quickboot restart) nothing else may have enabled the exemption yet.

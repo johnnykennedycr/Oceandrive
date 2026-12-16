@@ -1040,6 +1040,7 @@ open class MainActivity : AppCompatActivity() {
         // Try to start overlay if permission was just granted (user returned from settings)
         if (!remoteDevSession) {
             com.overdrive.app.overlay.StatusOverlayService.startIfPermitted(this)
+            try { com.overdrive.app.rails.bundle.LauncherAutoSync.maybeSync(this) } catch (_: Throwable) {}
         }
 
         // Re-sync the RoadSense overlay on resume: the user may have just toggled
