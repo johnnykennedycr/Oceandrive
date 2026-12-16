@@ -19,6 +19,7 @@ import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
@@ -58,6 +59,12 @@ class CarHeroView(context: Context) : FrameLayout(context) {
     private var lastLeft = false
     private var lastRight = false
     private var lastCharging = false
+    private var lastLow = false
+    private var lastHigh = false
+    private var lastDrl = false
+    private var lastHazard = false
+    private var lastFogFront = false
+    private var lastFogRear = false
 
     init {
         clipChildren = true
@@ -80,6 +87,27 @@ class CarHeroView(context: Context) : FrameLayout(context) {
 
             override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
                 if (request != null && request.isForMainFrame) failWeb("page error")
+            }
+
+            override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                val url = request?.url?.toString() ?: return null
+                val marker = "/launcher-assets/"
+                val idx = url.indexOf(marker)
+                if (idx < 0) return null
+                val path = url.substring(idx + marker.length).substringBefore("?").substringBefore("#")
+                val mime = when (path) {
+                    "dolphin_gs.glb" -> "model/gltf-binary"
+                    "vendor/three.min.js", "vendor/GLTFLoader.js" -> "application/javascript"
+                    else -> return null
+                }
+                return try {
+                    val headers = HashMap<String, String>()
+                    headers["Access-Control-Allow-Origin"] = "*"
+                    headers["Cache-Control"] = "no-cache"
+                    WebResourceResponse(mime, null, 200, "OK", headers, context.assets.open(path))
+                } catch (_: Throwable) {
+                    null
+                }
             }
         }
         web.addJavascriptInterface(object {
@@ -179,6 +207,13 @@ class CarHeroView(context: Context) : FrameLayout(context) {
         o.put("brake", lastBrake)
         o.put("left", lastLeft)
         o.put("right", lastRight)
+        o.put("low", lastLow)
+        o.put("high", lastHigh)
+        o.put("drl", lastDrl)
+        o.put("hazard", lastHazard)
+        o.put("fogFront", lastFogFront)
+        o.put("fogRear", lastFogRear)
+        o.put("reverse", lastGear == VehicleSnapshot.GEAR_R)
         o.put("charging", lastCharging)
         o.put("steer", if (liveAnimations) lastSteer.toDouble() else 0.0)
         eval("window.setDrive(${o});")
@@ -228,8 +263,14 @@ class CarHeroView(context: Context) : FrameLayout(context) {
             lastGear = snap.gear
             lastBrake = snap.brake == VehicleSnapshot.YES
             lastCharging = snap.chargeState == VehicleSnapshot.CHARGE_CHARGING
-            lastLeft = isLamp(snap, VehicleSnapshot.LAMP_TURN_LEFT) || (snap.bsdLeft > 0 && snap.bsdLeft != VehicleSnapshot.UNKNOWN)
-            lastRight = isLamp(snap, VehicleSnapshot.LAMP_TURN_RIGHT) || (snap.bsdRight > 0 && snap.bsdRight != VehicleSnapshot.UNKNOWN)
+            lastLeft = isLamp(snap, VehicleSnapshot.LAMP_TURN_LEFT)
+            lastRight = isLamp(snap, VehicleSnapshot.LAMP_TURN_RIGHT)
+            lastLow = isLamp(snap, VehicleSnapshot.LAMP_LOW_BEAM)
+            lastHigh = isLamp(snap, VehicleSnapshot.LAMP_HIGH_BEAM)
+            lastDrl = isLamp(snap, VehicleSnapshot.LAMP_DRL)
+            lastHazard = isLamp(snap, VehicleSnapshot.LAMP_HAZARD)
+            lastFogFront = isLamp(snap, VehicleSnapshot.LAMP_FRONT_FOG)
+            lastFogRear = isLamp(snap, VehicleSnapshot.LAMP_REAR_FOG)
             pushDrive()
             val look = look
             if (look != null) {

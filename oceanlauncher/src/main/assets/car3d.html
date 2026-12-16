@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <style>
-  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #14171D; }
-  #wrap { position: relative; width: 100vw; height: 100vh; overflow: hidden; background: #14171D; }
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
+  #wrap { position: relative; width: 100vw; height: 100vh; overflow: hidden; background: transparent; }
   #road { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block; }
   #car { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block; }
 </style>
@@ -15,15 +15,37 @@
   <canvas id="road"></canvas>
   <canvas id="car"></canvas>
 </div>
-<script src="shared/ev-card-3d.js" onerror="window.__odVendorError=true"></script>
+<script src="launcher-assets/vendor/three.min.js" onerror="window.__odCarScriptError=true"></script>
+<script src="launcher-assets/vendor/GLTFLoader.js" onerror="window.__odCarScriptError=true"></script>
 <script>
 (function () {
   'use strict';
   var wrap = document.getElementById('wrap');
   var roadCanvas = document.getElementById('road');
   var carCanvas = document.getElementById('car');
-  var theme = { panel: '#14171D', panelAlt: '#1B2029', road: '#1B212C', lane: '#3D4759', accent: '#3E6AE1', night: true, transparent: false };
-  var drive = { speed: 0, gear: 0, brake: false, steer: 0, left: false, right: false, charging: false };
+
+  function notifyReady() {
+    if (window.__odCarReadySent) return;
+    window.__odCarReadySent = true;
+    try { if (window.OceanCar) window.OceanCar.onReady(); } catch (e) {}
+  }
+  function notifyFailed(msg) {
+    if (window.__odCarFailSent) return;
+    window.__odCarFailSent = true;
+    try { if (window.OceanCar) window.OceanCar.onFailed(String(msg || 'error')); } catch (e) {}
+  }
+
+  if (!window.THREE || !window.THREE.GLTFLoader || window.__odCarScriptError) {
+    notifyFailed('vendor script unavailable');
+    return;
+  }
+
+  var theme = { panel: '#14171D', panelAlt: '#1B2029', road: '#1B212C', lane: '#3D4759', accent: '#3E6AE1', night: true, transparent: true };
+  var drive = {
+    speed: 0, gear: 0, brake: false, steer: 0, left: false, right: false,
+    low: false, high: false, drl: false, hazard: false, fogFront: false, fogRear: false,
+    reverse: false, charging: false
+  };
   var GEAR_P = 1, GEAR_R = 2;
 
   var roadOffset = 0;
@@ -36,12 +58,15 @@
     var dpr = Math.min(window.devicePixelRatio || 1, 2);
     var w = wrap.clientWidth || 320;
     var h = wrap.clientHeight || 420;
-    roadCanvas.width = Math.max(1, Math.floor(w * dpr));
-    roadCanvas.height = Math.max(1, Math.floor(h * dpr));
+    var rw = Math.max(1, Math.floor(w * dpr));
+    var rh = Math.max(1, Math.floor(h * dpr));
+    if (roadCanvas.width !== rw) roadCanvas.width = rw;
+    if (roadCanvas.height !== rh) roadCanvas.height = rh;
     var c = roadCanvas.getContext('2d');
     if (!c) return;
     c.setTransform(dpr, 0, 0, dpr, 0, 0);
     c.clearRect(0, 0, w, h);
+
     if (!theme.transparent) {
       var g = c.createLinearGradient(0, 0, 0, h);
       g.addColorStop(0, theme.panel);
@@ -55,7 +80,7 @@
       c.fillStyle = rg;
       c.fillRect(0, 0, w, h);
 
-      // The road bends with the steering: the vanishing point slides sideways.
+      // Road bends with steering: the vanishing point slides sideways.
       var vx = w * 0.5 + steer * w * 0.10;
       var hz = h * 0.20;
       var leftEdge = vx - w * 0.085;
@@ -84,7 +109,6 @@
       c.quadraticCurveTo(w * 1.01 + curve, h * 0.70, w * 1.01, h);
       c.stroke();
 
-      // Moving dashed lanes: lineDashOffset advances with speed, direction follows gear.
       c.setLineDash([12, 10]);
       c.lineDashOffset = roadOffset;
       c.lineWidth = 2;
@@ -98,81 +122,299 @@
       c.stroke();
       c.setLineDash([]);
       c.globalAlpha = 1;
+
     } else {
-      // Studio turntable look: a soft floor ring under the car, the wallpaper shows through.
-      var cy = h * 0.76;
+      // Studio turntable look: soft floor rings under the car, wallpaper shows through.
       c.save();
       c.strokeStyle = theme.accent;
-      c.globalAlpha = drive.charging ? 0.38 : 0.18;
-      c.lineWidth = 2;
-      c.beginPath();
-      c.ellipse(w * 0.5, cy, w * 0.36, h * 0.085, 0, 0, Math.PI * 2);
-      c.stroke();
-      c.globalAlpha = drive.charging ? 0.22 : 0.08;
-      c.beginPath();
-      c.ellipse(w * 0.5, cy, w * 0.30, h * 0.066, 0, 0, Math.PI * 2);
-      c.stroke();
+      if (modelLoaded && camera) {
+        var cp = projectGround(0, 0, 0, w, h);
+        var cr = projectGround(carW * 0.95, 0, 0, w, h);
+        var cf = projectGround(0, 0, carL * 0.62, w, h);
+        var rx0 = Math.max(24, Math.abs(cr.x - cp.x));
+        var ry0 = Math.max(8, Math.abs(cf.y - cp.y));
+        c.translate(cp.x, cp.y);
+        c.scale(1, ry0 / rx0);
+        c.globalAlpha = drive.charging ? 0.38 : 0.18;
+        c.lineWidth = 2;
+        c.beginPath();
+        c.arc(0, 0, rx0, 0, Math.PI * 2);
+        c.stroke();
+        c.globalAlpha = drive.charging ? 0.22 : 0.08;
+        c.beginPath();
+        c.arc(0, 0, rx0 * 0.82, 0, Math.PI * 2);
+        c.stroke();
+      } else {
+        var cy = h * 0.78;
+        c.globalAlpha = drive.charging ? 0.38 : 0.18;
+        c.lineWidth = 2;
+        c.beginPath();
+        c.ellipse(w * 0.5, cy, w * 0.38, h * 0.085, 0, 0, Math.PI * 2);
+        c.stroke();
+        c.globalAlpha = drive.charging ? 0.22 : 0.08;
+        c.beginPath();
+        c.ellipse(w * 0.5, cy, w * 0.31, h * 0.066, 0, 0, Math.PI * 2);
+        c.stroke();
+      }
       c.restore();
     }
 
-    // Brake-light glow behind the car.
-    if (drive.brake && drive.gear !== GEAR_P) {
-      var br = c.createRadialGradient(w * 0.5, h * 0.80, 0, w * 0.5, h * 0.80, w * 0.22);
-      br.addColorStop(0, 'rgba(239,68,68,0.55)');
+    if (drive.brake) {
+      var br = c.createRadialGradient(w * 0.5, h * 0.73, 0, w * 0.5, h * 0.73, w * 0.20);
+      br.addColorStop(0, 'rgba(239,68,68,0.22)');
       br.addColorStop(1, 'rgba(239,68,68,0)');
       c.fillStyle = br;
       c.fillRect(0, 0, w, h);
     }
-    // Charging pulse ring.
+    drawGroundFx(c, w, h);
     if (drive.charging) {
       var t = Date.now() / 1000;
       var p = (Math.sin(t * 2) + 1) / 2;
       c.strokeStyle = 'rgba(62,106,225,' + (0.25 + 0.35 * p) + ')';
       c.lineWidth = 3;
       c.beginPath();
-      c.ellipse(w * 0.5, h * 0.62, w * 0.24 + 4 * p, h * 0.20 + 3 * p, 0, 0, Math.PI * 2);
+      c.ellipse(w * 0.5, h * 0.64, w * 0.25 + 4 * p, h * 0.20 + 3 * p, 0, 0, Math.PI * 2);
       c.stroke();
     }
   }
 
-  var card3d = null;
-  var modelId = null;
-  var colorHex = '#E8E8EC';
-  var readySent = false;
-  var baseRotY = 0.95;
-  var basePosY = 0;
-  var basePosX = 0;
+  var renderer, scene, camera, carPivot, modelGroup, modelLoaded = false;
+  var lastW = 0, lastH = 0, pivotH = 0, carW = 0.48, carH = 0.397, carL = 0.98;
+  var heave = 0, heaveVel = 0, pitch = 0, pitchVel = 0, roll = 0, nextBump = 0;
+  var sprites = {};
+  var brakeLight = null;
+  var shadowMesh = null;
 
-  function notifyReady() {
-    if (readySent) return;
-    readySent = true;
-    try { if (window.OceanCar) window.OceanCar.onReady(); } catch (e) {}
+  function projectGround(x, y, z, w, h) {
+    var v = new THREE.Vector3(x, y, z);
+    v.project(camera);
+    return { x: (v.x * 0.5 + 0.5) * w, y: (-v.y * 0.5 + 0.5) * h };
   }
 
-  function ensure3d() {
-    if (card3d) return;
-    if (typeof window.OverdriveEvCard3D !== 'function') return;
-    try {
-      card3d = new window.OverdriveEvCard3D(carCanvas, { view: 'three-quarter' });
-      card3d.onceAfterRender(function () {
-        // Remember the neutral pose ev-card-3d chose; we add motion offsets on top.
-        if (card3d.carModel) {
-          baseRotY = card3d.carModel.rotation.y;
-          basePosY = card3d.carModel.position.y;
-          basePosX = card3d.carModel.position.x;
-        }
-        notifyReady();
-        wake();
-      });
-    } catch (e) {
-      card3d = null;
-      try { if (window.OceanCar) window.OceanCar.onFailed(String(e)); } catch (e2) {}
+  function drawGroundFx(c, w, h) {
+    if (!modelLoaded || !camera) return;
+    var corners = [
+      projectGround(-carW * 0.55, 0, -carL * 0.52, w, h),
+      projectGround(carW * 0.55, 0, -carL * 0.52, w, h),
+      projectGround(carW * 0.55, 0, carL * 0.52, w, h),
+      projectGround(-carW * 0.55, 0, carL * 0.52, w, h)
+    ];
+    var minX = corners[0].x, maxX = corners[0].x, minY = corners[0].y, maxY = corners[0].y;
+    for (var i = 1; i < corners.length; i++) {
+      if (corners[i].x < minX) minX = corners[i].x;
+      if (corners[i].x > maxX) maxX = corners[i].x;
+      if (corners[i].y < minY) minY = corners[i].y;
+      if (corners[i].y > maxY) maxY = corners[i].y;
+    }
+    var cx = (minX + maxX) * 0.5;
+    var cy = (minY + maxY) * 0.5;
+    var rx = Math.max(8, (maxX - minX) * 0.62);
+    var ry = Math.max(5, (maxY - minY) * 0.52);
+    c.save();
+    c.translate(cx, cy);
+    c.scale(1, ry / rx);
+    var sg = c.createRadialGradient(0, 0, 0, 0, 0, rx);
+    sg.addColorStop(0, 'rgba(0,0,0,0.74)');
+    sg.addColorStop(0.62, 'rgba(0,0,0,0.42)');
+    sg.addColorStop(1, 'rgba(0,0,0,0)');
+    c.fillStyle = sg;
+    c.beginPath();
+    c.arc(0, 0, rx, 0, Math.PI * 2);
+    c.fill();
+    c.restore();
+
+    if (drive.low || drive.high || drive.drl || drive.fogFront) {
+      var fp = projectGround(0, 0, -carL * 0.82, w, h);
+      var fr = projectGround(carW * 1.25, 0, -carL * 0.82, w, h);
+      var frx = Math.max(12, Math.abs(fr.x - fp.x));
+      var alpha = drive.high ? 0.34 : drive.low ? 0.23 : drive.drl ? 0.15 : 0.12;
+      c.save();
+      c.translate(fp.x, fp.y);
+      c.scale(1, 0.42);
+      var hg = c.createRadialGradient(0, 0, 0, 0, 0, frx);
+      hg.addColorStop(0, 'rgba(255,246,210,' + alpha + ')');
+      hg.addColorStop(1, 'rgba(255,246,210,0)');
+      c.fillStyle = hg;
+      c.beginPath();
+      c.arc(0, 0, frx, 0, Math.PI * 2);
+      c.fill();
+      c.restore();
     }
   }
 
+  function makeGlowTexture() {
+    var cv = document.createElement('canvas');
+    cv.width = 128; cv.height = 128;
+    var ctx = cv.getContext('2d');
+    var gr = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+    gr.addColorStop(0, 'rgba(255,255,255,1)');
+    gr.addColorStop(0.28, 'rgba(255,255,255,0.72)');
+    gr.addColorStop(0.62, 'rgba(255,255,255,0.20)');
+    gr.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = gr;
+    ctx.fillRect(0, 0, 128, 128);
+    var tex = new THREE.CanvasTexture(cv);
+    tex.minFilter = THREE.LinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    return tex;
+  }
+
+  function makeSprite(group, glowTex, color, sx, sy, x, y, z, depthTest) {
+    var mat = new THREE.SpriteMaterial({
+      map: glowTex,
+      color: color,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      depthTest: depthTest !== false,
+      blending: THREE.AdditiveBlending
+    });
+    var sp = new THREE.Sprite(mat);
+    sp.scale.set(sx, sy, 1);
+    sp.position.set(x, y, z);
+    sp.visible = false;
+    sp.renderOrder = 12;
+    sp.userData.baseSx = sx;
+    sp.userData.baseSy = sy;
+    group.add(sp);
+    return sp;
+  }
+
+  function setSprite(sp, opacity, scaleMul) {
+    if (!sp) return;
+    var s = scaleMul || 1;
+    sp.visible = opacity > 0.01;
+    sp.material.opacity = opacity;
+    sp.scale.set(sp.userData.baseSx * s, sp.userData.baseSy * s, 1);
+  }
+
+  function buildSprites(group, glowTex) {
+    var rz = carL * 0.495;
+    var fz = -carL * 0.50;
+    sprites.tailBar = makeSprite(group, glowTex, 0xff1408, carW * 0.86, carH * 0.095, 0, carH * 0.605, carL * 0.487, false);
+    sprites.tailL = makeSprite(group, glowTex, 0xff1c10, carW * 0.22, carH * 0.095, -carW * 0.34, carH * 0.605, carL * 0.464, false);
+    sprites.tailR = makeSprite(group, glowTex, 0xff1c10, carW * 0.22, carH * 0.095, carW * 0.34, carH * 0.605, carL * 0.464, false);
+    sprites.turnL = makeSprite(group, glowTex, 0xff8408, carW * 0.11, carH * 0.085, -carW * 0.35, carH * 0.603, carL * 0.461, false);
+    sprites.turnR = makeSprite(group, glowTex, 0xff8408, carW * 0.11, carH * 0.085, carW * 0.35, carH * 0.603, carL * 0.461, false);
+    sprites.reverseL = makeSprite(group, glowTex, 0xf4f7ff, carW * 0.14, carH * 0.085, -carW * 0.17, carH * 0.50, carL * 0.468, false);
+    sprites.reverseR = makeSprite(group, glowTex, 0xf4f7ff, carW * 0.14, carH * 0.085, carW * 0.17, carH * 0.50, carL * 0.468, false);
+    sprites.headL = makeSprite(group, glowTex, 0xfff4cf, carW * 0.20, carH * 0.10, -carW * 0.31, carH * 0.48, fz * 0.99, true);
+    sprites.headR = makeSprite(group, glowTex, 0xfff4cf, carW * 0.20, carH * 0.10, carW * 0.31, carH * 0.48, fz * 0.99, true);
+    brakeLight = new THREE.PointLight(0xff2a18, 0, carL * 1.4);
+    brakeLight.position.set(0, carH * 0.605, rz + carL * 0.10);
+    group.add(brakeLight);
+  }
+
+  function fitCamera() {
+    if (!camera) return;
+    var w = wrap.clientWidth || 320;
+    var h = wrap.clientHeight || 420;
+    var aspect = Math.max(0.4, w / Math.max(1, h));
+    var dir = new THREE.Vector3(0.42, 0.22, 1.0).normalize();
+    var target = new THREE.Vector3(0, carH * 0.48, 0);
+    var dist = carL * 1.62;
+    if (aspect < 1.75) dist *= Math.min(1.55, 1.75 / aspect);
+    camera.position.copy(target).addScaledVector(dir, dist);
+    camera.lookAt(target);
+    camera.aspect = aspect;
+    camera.near = 0.02;
+    camera.far = 40;
+    camera.updateProjectionMatrix();
+    camera.updateMatrixWorld();
+  }
+
+  function handleResize() {
+    var w = wrap.clientWidth || 320;
+    var h = wrap.clientHeight || 420;
+    if (w === lastW && h === lastH) return;
+    lastW = w; lastH = h;
+    if (renderer) renderer.setSize(w, h, false);
+    fitCamera();
+    if (modelLoaded) renderer.render(scene, camera);
+  }
+
+  function updateLights(now) {
+    if (!modelLoaded) return;
+    var blink = ((now / 1000) % 0.66) < 0.34;
+    var tailOn = drive.low || drive.high;
+    var tailBase = tailOn ? 0.22 : 0;
+    var tailOp = drive.brake ? 0.88 : tailBase;
+    setSprite(sprites.tailBar, tailOp * 0.85, drive.brake ? 1.08 : 1);
+    setSprite(sprites.tailL, tailOp, drive.brake ? 1.06 : 1);
+    setSprite(sprites.tailR, tailOp, drive.brake ? 1.06 : 1);
+    var amberL = blink && (drive.left || drive.hazard);
+    var amberR = blink && (drive.right || drive.hazard);
+    setSprite(sprites.turnL, amberL ? 0.82 : 0, 1);
+    setSprite(sprites.turnR, amberR ? 0.82 : 0, 1);
+    setSprite(sprites.reverseL, drive.reverse ? 0.58 : 0, 1);
+    setSprite(sprites.reverseR, drive.reverse ? 0.58 : 0, 1);
+    var headOp = drive.high ? 1.0 : drive.low ? 0.72 : drive.drl ? 0.46 : drive.fogFront ? 0.36 : 0;
+    var headMul = drive.high ? 1.16 : 0.94;
+    setSprite(sprites.headL, headOp, headMul);
+    setSprite(sprites.headR, headOp, headMul);
+    if (brakeLight) brakeLight.intensity = drive.brake ? 1.25 : 0;
+  }
+
+  function tick(t) {
+    if (!document.hidden) {
+      if (!lastT) lastT = t;
+      var dt = Math.min(0.05, Math.max(0.001, (t - lastT) / 1000));
+      lastT = t;
+      steer += (steerTarget - steer) * Math.min(1, dt * 7);
+
+      var speed = Math.max(0, drive.speed || 0);
+      var dir = drive.gear === GEAR_R ? -1 : 1;
+      roadOffset += dir * speed * dt * 3.5;
+      drawRoad();
+
+      if (modelLoaded) {
+        if (speed > 2.5) {
+          if (!nextBump) nextBump = t + 1800 + Math.random() * 3200;
+          if (t > nextBump) {
+            var amp = 0.0030 + Math.min(0.011, speed * 0.00017);
+            heaveVel += amp * (0.8 + Math.random() * 0.5);
+            pitchVel += (Math.random() < 0.5 ? -1 : 1) * amp * 0.9;
+            nextBump = t + (1800 + Math.random() * 3200) * Math.max(0.55, 10 / (5 + speed));
+          }
+        } else {
+          nextBump = 0;
+        }
+        // Damped springs: bumps heave/pitch, steering rolls/turns the body.
+        heaveVel += (-95 * heave - 10 * heaveVel) * dt;
+        heave += heaveVel * dt;
+        if (heave > 0.028) { heave = 0.028; heaveVel *= -0.25; }
+        if (heave < -0.008) { heave = -0.008; heaveVel *= -0.25; }
+        pitchVel += (-70 * pitch - 9 * pitchVel) * dt;
+        pitch += pitchVel * dt;
+        if (pitch > 0.05) pitch = 0.05;
+        if (pitch < -0.05) pitch = -0.05;
+
+        var rollTarget = -steer * 0.055;
+        roll += (rollTarget - roll) * Math.min(1, dt * 8);
+        var brakePitch = drive.brake && speed > 1 ? -0.018 : 0;
+
+        carPivot.position.y = pivotH + heave;
+        carPivot.rotation.x = pitch + brakePitch;
+        carPivot.rotation.z = roll;
+        modelGroup.rotation.y = -steer * 0.18;
+        updateLights(t);
+        renderer.render(scene, camera);
+      }
+    } else {
+      lastT = 0;
+    }
+    if (active()) requestAnimationFrame(tick); else looping = false;
+  }
+
   function active() {
-    return !document.hidden && (Math.max(0, drive.speed || 0) > 0.4 || drive.charging ||
-      Math.abs(steerTarget - steer) > 0.004 || !!drive.brake || !!drive.left || !!drive.right);
+    if (document.hidden) return false;
+    var speed = Math.max(0, drive.speed || 0);
+    if (speed > 0.4 || drive.charging) return true;
+    if (Math.abs(steerTarget - steer) > 0.004) return true;
+    if (drive.left || drive.right || drive.hazard) return true;
+    if (Math.abs(heave) > 0.0002 || Math.abs(heaveVel) > 0.0005) return true;
+    if (Math.abs(pitch) > 0.0002 || Math.abs(pitchVel) > 0.0005) return true;
+    return false;
   }
 
   function wake() {
@@ -182,39 +424,87 @@
     requestAnimationFrame(tick);
   }
 
-  function tick(t) {
-    if (card3d && card3d.carModel && card3d.renderer && card3d.scene && card3d.camera) {
-      if (!document.hidden) {
-        if (!lastT) lastT = t;
-        var dt = Math.min(0.1, (t - lastT) / 1000);
-        lastT = t;
-
-        // Steering ease toward target.
-        steer += (steerTarget - steer) * Math.min(1, dt * 6);
-
-        var speed = Math.max(0, drive.speed || 0);
-        var dir = drive.gear === GEAR_R ? -1 : 1;
-        // Road dashes flow toward/away based on direction; stronger with speed.
-        roadOffset += dir * speed * dt * 3.5;
-        drawRoad();
-
-        var m = card3d.carModel;
-        var moving = speed > 0.4 || drive.charging;
-        var bob = moving ? Math.sin(Date.now() / 260) * (0.004 + Math.min(0.018, speed * 0.0005)) : 0;
-        var roll = steer * 0.05 + (moving ? Math.sin(Date.now() / 430) * 0.006 : 0);
-        var pitch = (drive.brake && drive.gear !== GEAR_P ? 0.03 : 0) + Math.min(0.04, speed * 0.0006);
-        m.position.y = basePosY + bob;
-        m.position.x = basePosX + steer * 0.012;
-        m.rotation.y = baseRotY + steer * 0.10;
-        m.rotation.z = roll;
-        m.rotation.x = pitch;
-
-        card3d.renderer.render(card3d.scene, card3d.camera);
-      } else {
-        lastT = 0;
-      }
+  function initScene() {
+    try {
+      renderer = new THREE.WebGLRenderer({
+        canvas: carCanvas,
+        antialias: true,
+        alpha: true,
+        failIfMajorPerformanceCaveat: false
+      });
+    } catch (e) {
+      notifyFailed('webgl unavailable');
+      return false;
     }
-    if (active()) requestAnimationFrame(tick); else looping = false;
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setClearColor(0x000000, 0);
+    if (renderer.outputEncoding !== undefined) renderer.outputEncoding = THREE.sRGBEncoding;
+    if (renderer.toneMapping !== undefined) {
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.06;
+    }
+    scene = new THREE.Scene();
+    camera = new THREE.PerspectiveCamera(28, 1, 0.02, 40);
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x252b36, 1.0));
+    var key = new THREE.DirectionalLight(0xffffff, 1.15);
+    key.position.set(2.4, 3.3, 2.6);
+    scene.add(key);
+    var fill = new THREE.DirectionalLight(0x9fb4d6, 0.55);
+    fill.position.set(-2.6, 1.8, -1.5);
+    scene.add(fill);
+    var rear = new THREE.DirectionalLight(0xffffff, 0.45);
+    rear.position.set(-1.2, 2.2, 2.8);
+    scene.add(rear);
+
+    carPivot = new THREE.Group();
+    carPivot.position.set(0, pivotH, 0);
+    scene.add(carPivot);
+    modelGroup = new THREE.Group();
+    modelGroup.position.y = -pivotH;
+    carPivot.add(modelGroup);
+
+
+    handleResize();
+    var loader = new THREE.GLTFLoader();
+    loader.load('launcher-assets/dolphin_gs.glb', function (gltf) {
+      try {
+        var model = gltf.scene;
+        var box = new THREE.Box3().setFromObject(model);
+        var size = box.getSize(new THREE.Vector3());
+        var center = box.getCenter(new THREE.Vector3());
+        carW = Math.max(0.1, size.x);
+        carH = Math.max(0.1, size.y);
+        carL = Math.max(0.2, size.z);
+        pivotH = carH * 0.45;
+        model.position.x -= center.x;
+        model.position.z -= center.z;
+        model.position.y -= box.min.y;
+        model.traverse(function (n) {
+          if (n.isMesh) {
+            n.frustumCulled = false;
+            if (n.material) {
+              n.material.envMapIntensity = 0.9;
+              n.material.needsUpdate = true;
+            }
+          }
+        });
+        carPivot.position.y = pivotH;
+        modelGroup.position.y = -pivotH;
+        modelGroup.add(model);
+        buildSprites(modelGroup, makeGlowTexture());
+        modelLoaded = true;
+        fitCamera();
+        updateLights(performance.now());
+        renderer.render(scene, camera);
+        notifyReady();
+        wake();
+      } catch (e) {
+        notifyFailed('model setup: ' + (e && e.message || e));
+      }
+    }, undefined, function (err) {
+      notifyFailed('model load: ' + (err && err.message || err || 'failed'));
+    });
+    return true;
   }
 
   window.setTheme = function (t) {
@@ -222,39 +512,22 @@
     for (var k in t) if (Object.prototype.hasOwnProperty.call(t, k)) theme[k] = t[k];
     document.body.style.background = theme.transparent ? 'transparent' : theme.panel;
     wrap.style.background = theme.transparent ? 'transparent' : ('linear-gradient(180deg, ' + theme.panel + ' 0%, ' + theme.panelAlt + ' 100%)');
+    if (renderer) {
+      renderer.toneMappingExposure = theme.night ? 1.00 : 1.10;
+    }
     drawRoad();
+    if (modelLoaded) renderer.render(scene, camera);
     wake();
   };
 
   window.setColor = function (color) {
     if (!color) return;
-    colorHex = color;
-    if (card3d) card3d.setColor(colorHex);
+    // Textured Tripo model: paint comes from the real photograph texture.
+    wake();
   };
 
   window.setCar = function (id, color) {
-    if (color) {
-      colorHex = color;
-      if (card3d) card3d.setColor(colorHex);
-      wake();
-    }
-    if (!id) return;
-    if (id !== modelId) {
-      modelId = id;
-      ensure3d();
-      if (card3d) {
-        card3d.pendingColor = colorHex;
-        card3d.setModel(id);
-        card3d.onceAfterRender(function () {
-          if (card3d.carModel) {
-            baseRotY = card3d.carModel.rotation.y;
-            basePosY = card3d.carModel.position.y;
-            basePosX = card3d.carModel.position.x;
-          }
-          notifyReady();
-        });
-      }
-    }
+    wake();
   };
 
   window.setDrive = function (d) {
@@ -264,23 +537,26 @@
     if (typeof d.brake === 'boolean') drive.brake = d.brake;
     if (typeof d.left === 'boolean') drive.left = d.left;
     if (typeof d.right === 'boolean') drive.right = d.right;
+    if (typeof d.low === 'boolean') drive.low = d.low;
+    if (typeof d.high === 'boolean') drive.high = d.high;
+    if (typeof d.drl === 'boolean') drive.drl = d.drl;
+    if (typeof d.hazard === 'boolean') drive.hazard = d.hazard;
+    if (typeof d.fogFront === 'boolean') drive.fogFront = d.fogFront;
+    if (typeof d.fogRear === 'boolean') drive.fogRear = d.fogRear;
+    if (typeof d.reverse === 'boolean') drive.reverse = d.reverse;
     if (typeof d.charging === 'boolean') drive.charging = d.charging;
     if (typeof d.steer === 'number') steerTarget = Math.max(-1, Math.min(1, d.steer));
     drawRoad();
+    updateLights(performance.now());
     wake();
   };
 
-  window.addEventListener('resize', drawRoad);
-  drawRoad();
-
-  var tries = 0;
-  (function waitForCard() {
-    if (typeof window.OverdriveEvCard3D === 'function') { ensure3d(); return; }
-    if (window.__odVendorError) { try { if (window.OceanCar) window.OceanCar.onFailed('vendor load failed'); } catch (e) {} return; }
-    tries++;
-    if (tries < 80) setTimeout(waitForCard, 150);
-    else { try { if (window.OceanCar) window.OceanCar.onFailed('vendor load timeout'); } catch (e) {} }
-  })();
+  window.addEventListener('resize', handleResize);
+  if (initScene()) {
+    drawRoad();
+    wake();
+    setInterval(handleResize, 300);
+  }
 })();
 </script>
 </body>
