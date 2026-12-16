@@ -732,7 +732,7 @@ class CustomiseOverlay(
         body.addView(SwitchRow(context, "Barra do OceanLauncher", "Barra inferior com navegação, dock e clima", bar.enabled, look) { on ->
             prefs.setBarEnabled(on); bar = prefs.loadBar(); onChanged()
         })
-        body.addView(SwitchRow(context, "Substituir a barra do BYD", "Nossa barra ocupa o lugar na tela toda (aplicado pelo OverDrive quando disponível)", bar.hideByd, look) { on ->
+        body.addView(SwitchRow(context, "Substituir a barra do BYD", "Nossa barra fica no lugar da original em todo o sistema, sobre qualquer app", bar.hideByd, look) { on ->
             prefs.setHideByd(on); bar = prefs.loadBar(); onChanged()
         })
         body.addView(SwitchRow(context, "Auto-ocultar em apps em tela cheia", "Vídeo, câmera, CarPlay", bar.autoHide, look) { on ->

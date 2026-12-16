@@ -1,0 +1,1190 @@
+package com.overdrive.launcher
+
+import android.content.BroadcastReceiver
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.Rect
+import android.graphics.drawable.Drawable
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.Surface
+import android.view.ViewConfiguration
+import android.widget.Toast
+import com.overdrive.rails.RailsClient
+import com.overdrive.rails.VehicleCommand
+import com.overdrive.rails.VehicleSnapshot
+import com.overdrive.rails.bar.BarApps
+import com.overdrive.rails.bar.BarContract
+import com.overdrive.rails.bar.BarSpec
+import com.overdrive.rails.bar.BarState
+import com.overdrive.rails.bar.IBarCallback
+import com.overdrive.rails.bar.IRailsBar
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.Calendar
+import java.util.concurrent.Executors
+
+/**
+ * Renders and drives the OverDrive system bar (rails extension "bar"): draws the bar into the
+ * surfaces core hands us at the bottom of display 0, handles touches and keys, applies climate
+ * and navigation keys, and keeps the home's own bar hidden while the system bar is up.
+ */
+class SystemBarController(
+    private val app: OceanLauncherApp,
+    private val rails: RailsClient
+) {
+    private val context: Context = app.applicationContext
+    private val main = Handler(Looper.getMainLooper())
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private val prefs = LauncherPrefs(context)
+
+    private var lookCfg: LookConfig = prefs.loadLook()
+    private var barCfg: BarConfig = prefs.loadBar()
+    private var snapshot: VehicleSnapshot? = null
+    private var summary: JSONObject? = null
+    private var rightHandDrive = true
+    private var apps: List<AppEntry> = emptyList()
+    private var appsVersion = 0
+    private var appsLoading = false
+    private val iconCache = HashMap<String, Pair<Drawable, String>>()
+    private var barApps: BarApps? = null
+    private var look: ResolvedLook = resolveLook()
+    private var lookKey = ""
+    private var lookVersion = 0
+    private var lastBarSig = ""
+    private var lastSheetSig = ""
+
+    private val io = Executors.newSingleThreadExecutor { r -> Thread(r, "OceanBarIo").apply { isDaemon = true } }
+    private val poll = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "OceanBarPoll").apply { isDaemon = true } }
+
+    private val barSlot = SurfaceSlot(BarContract.SURFACE_BAR)
+    private val sheetSlot = SurfaceSlot(BarContract.SURFACE_SHEET)
+
+    private var bar: IRailsBar? = null
+    private var boundBinder: IBinder? = null
+    private var activeCallback: IBarCallback.Stub? = null
+    private var attached = false
+    private var activeSpec: BarSpec? = null
+    private var attachSeq = 0
+    private var barState: BarState? = null
+    private var sheetOpen = false
+    private var hideAckSent = false
+    private var leaseHeld = false
+    private var listener: ((Boolean) -> Unit)? = null
+
+    var overlayBarUp: Boolean = false
+        private set
+
+    private val barHits = ArrayList<BarHit>()
+    private val sheetHits = ArrayList<BarHit>()
+    private var pressedBarKey: String? = null
+    private var pressedSheetKey: String? = null
+    private var pressedBarHit: BarHit? = null
+    private var pressedSheetHit: BarHit? = null
+    private var downX = 0f
+    private var downY = 0f
+    private var longFired = false
+    private var longTarget: (() -> Unit)? = null
+    private var edgeDown = false
+    private var edgeStartY = 0f
+
+    private val longPressRunnable = Runnable {
+        val target = longTarget
+        if (target != null) {
+            longFired = true
+            longTarget = null
+            target.invoke()
+            pressedBarKey = null
+            pressedSheetKey = null
+            renderBar()
+        }
+    }
+
+    private val revealHideRunnable = Runnable {
+        if (sheetOpen) return@Runnable
+        if (barState?.autoHidden != true) return@Runnable
+        val b = bar ?: return@Runnable
+        val cb = activeCallback ?: return@Runnable
+        hideAckSent = true
+        try { b.setRevealed(cb, false) } catch (_: Throwable) {}
+    }
+
+    private val reloadAppsRunnable = Runnable { loadApps(force = true) }
+
+    private val packageReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context?, intent: Intent?) {
+            main.removeCallbacks(reloadAppsRunnable)
+            main.postDelayed(reloadAppsRunnable, 700L)
+        }
+    }
+
+    private val snapshotListener = RailsClient.SnapshotListener { snap, _ ->
+        val copy = snap.copy()
+        runOnMain { handleSnapshot(copy) }
+    }
+
+    private val extensionListener = RailsClient.ExtensionListener { _, binder ->
+        runOnMain { handleExtension(binder) }
+    }
+
+    init {
+        refreshLook(force = true)
+        rails.addSnapshotListener(snapshotListener)
+        rails.addExtensionListener(BarContract.EXTENSION, extensionListener)
+        registerPackageReceiver()
+        loadApps(force = false)
+        poll.scheduleWithFixedDelay({ pollSummary() }, 0L, 4L, java.util.concurrent.TimeUnit.SECONDS)
+        if (barCfg.enabled) acquireLease()
+    }
+
+    fun setOverlayStateListener(l: ((Boolean) -> Unit)?) {
+        listener = l
+    }
+
+    private fun runOnMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) block() else main.post(block)
+    }
+
+    private fun acquireLease() {
+        if (leaseHeld) return
+        leaseHeld = true
+        app.acquireRails("bar")
+    }
+
+    private fun releaseLease() {
+        if (!leaseHeld) return
+        leaseHeld = false
+        app.releaseRails("bar")
+    }
+
+    private fun registerPackageReceiver() {
+        try {
+            val f = IntentFilter().apply {
+                addAction(Intent.ACTION_PACKAGE_ADDED)
+                addAction(Intent.ACTION_PACKAGE_REMOVED)
+                addAction(Intent.ACTION_PACKAGE_REPLACED)
+                addAction(Intent.ACTION_PACKAGE_CHANGED)
+                addDataScheme("package")
+            }
+            if (Build.VERSION.SDK_INT >= 33) {
+                context.registerReceiver(packageReceiver, f, Context.RECEIVER_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                context.registerReceiver(packageReceiver, f)
+            }
+        } catch (_: Throwable) {}
+    }
+
+    private fun loadApps(force: Boolean) {
+        if (appsLoading) return
+        if (!force && apps.isNotEmpty()) return
+        appsLoading = true
+        io.execute {
+            val list = try { InstalledApps.query(context) } catch (_: Throwable) { emptyList() }
+            main.post {
+                appsLoading = false
+                apps = list
+                iconCache.clear()
+                appsVersion++
+                maybeRenderBar()
+            }
+        }
+    }
+
+    // ── Config / look / data ────────────────────────────────────────────────────────────────────────────────────
+
+    fun onConfigChanged() {
+        runOnMain {
+            val wasEnabled = barCfg.enabled
+            lookCfg = prefs.loadLook()
+            barCfg = prefs.loadBar()
+            refreshLook(force = false)
+            if (barCfg.enabled != wasEnabled) {
+                if (barCfg.enabled) {
+                    acquireLease()
+                    attachIfPossible()
+                } else {
+                    detachAndRelease()
+                }
+            } else if (barCfg.enabled) {
+                acquireLease()
+                pushSpecIfNeeded()
+                attachIfPossible()
+            }
+            appsVersion++
+            maybeRenderBar()
+            maybeRenderSheet()
+        }
+    }
+
+    private fun resolveLook(): ResolvedLook {
+        val s = snapshot
+        val cfg = lookCfg
+        val night = when (cfg.dayNight) {
+            DayNightChoice.DAY -> false
+            DayNightChoice.NIGHT -> true
+            DayNightChoice.AUTO -> when (s?.night) {
+                VehicleSnapshot.YES -> true
+                VehicleSnapshot.NO -> false
+                else -> {
+                    val h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+                    h < 7 || h >= 19
+                }
+            }
+        }
+        val summaryColor = summary?.optJSONObject("vehicle")?.optString("color")?.let { parseColor(it) }
+        val paint = s?.paintArgb?.takeIf { it != 0 } ?: summaryColor ?: 0
+        val ambient = s?.ambientArgb ?: 0
+        val speed = s?.speedKmh?.takeIf { !it.isNaN() } ?: 0f
+        val limit = s?.speedLimitKmh?.takeIf { it != VehicleSnapshot.UNKNOWN } ?: 0
+        val mode = prefs.lastMode()
+        val wall = if (cfg.matchWallpaper) WallpaperPhotos.dominantColor(cfg.photoFor(mode)) else null
+        val charging = mode == DriveMode.CHARGING || s?.chargeState == VehicleSnapshot.CHARGE_CHARGING
+        return LookResolver.resolve(context, cfg, LookResolver.ConfigCarState(
+            nightSensor = cfg.dayNight, carNight = night, paintArgb = paint, ambientArgb = ambient,
+            wallpaperColor = wall, speedKmh = speed, speedLimitKmh = limit, charging = charging
+        ))
+    }
+
+    private fun parseColor(hex: String?): Int? {
+        if (hex.isNullOrBlank()) return null
+        return try { Color.parseColor(hex) } catch (_: Throwable) { null }
+    }
+
+    private fun refreshLook(force: Boolean) {
+        val s = snapshot
+        val cfg = lookCfg
+        val speedPart = if (cfg.accentPace) ((s?.speedKmh?.takeIf { !it.isNaN() } ?: 0f).toInt()) else 0
+        val key = listOf(
+            cfg.hashCode(), s?.night, s?.paintArgb, s?.ambientArgb, s?.speedLimitKmh, speedPart,
+            s?.chargeState, prefs.lastMode(), summary?.optJSONObject("vehicle")?.optString("color")
+        ).joinToString("|")
+        if (!force && key == lookKey) return
+        lookKey = key
+        look = resolveLook()
+        lookVersion++
+    }
+
+    private fun handleSnapshot(s: VehicleSnapshot) {
+        snapshot = s
+        if (!barCfg.enabled && !overlayBarUp) return
+        refreshLook(force = false)
+        maybeRenderBar()
+        maybeRenderSheet()
+    }
+
+    private fun handleSummary(o: JSONObject) {
+        summary = o
+        val side = o.optJSONObject("vehicle")?.optString("driveSide", "rhd") ?: "rhd"
+        val rhd = side == "rhd"
+        var changed = false
+        if (rhd != rightHandDrive) {
+            rightHandDrive = rhd
+            changed = true
+        }
+        refreshLook(force = false)
+        if (changed) maybeRenderBar()
+        else {
+            maybeRenderBar()
+            maybeRenderSheet()
+        }
+    }
+
+    private fun pollSummary() {
+        val code: Int
+        val body: String
+        val conn = try {
+            (URL("http://127.0.0.1:8080/api/launcher/v1/summary").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 1500
+                readTimeout = 2200
+                requestMethod = "GET"
+            }
+        } catch (_: Throwable) {
+            return
+        }
+        try {
+            code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            body = try { stream?.bufferedReader()?.use { it.readText() }.orEmpty() } catch (_: Throwable) { "" }
+        } catch (_: Throwable) {
+            return
+        } finally {
+            try { conn.disconnect() } catch (_: Throwable) {}
+        }
+        if (code !in 200..299) return
+        val o = try { JSONObject(body) } catch (_: Throwable) { return }
+        if (o.optBoolean("unchanged", false)) return
+        main.post { handleSummary(o) }
+    }
+
+    // ── Rails extension / attachment ───────────────────────────────────────────────────────────────────────────
+
+    private fun handleExtension(binder: IBinder?) {
+        if (binder == null) {
+            clearBinding()
+            return
+        }
+        if (boundBinder !== binder) {
+            // Core restarted or registered a new binder: the old renderer attachment is gone.
+            boundBinder = binder
+            attachSeq++
+            attached = false
+            activeCallback = null
+            activeSpec = null
+            barState = null
+            sheetOpen = false
+            hideAckSent = false
+            barHits.clear()
+            sheetHits.clear()
+            pressedBarKey = null
+            pressedSheetKey = null
+            pressedBarHit = null
+            pressedSheetHit = null
+            releaseSlot(barSlot)
+            releaseSlot(sheetSlot)
+            updateOverlay(false)
+        }
+        val ir = try { IRailsBar.Stub.asInterface(binder) } catch (_: Throwable) { null }
+        bar = ir
+        if (barCfg.enabled) attachIfPossible()
+    }
+
+    private fun clearBinding() {
+        attachSeq++
+        attached = false
+        bar = null
+        boundBinder = null
+        activeCallback = null
+        activeSpec = null
+        barState = null
+        sheetOpen = false
+        hideAckSent = false
+        barHits.clear()
+        sheetHits.clear()
+        pressedBarKey = null
+        pressedSheetKey = null
+        pressedBarHit = null
+        pressedSheetHit = null
+        releaseSlot(barSlot)
+        releaseSlot(sheetSlot)
+        updateOverlay(false)
+    }
+
+    private fun attachIfPossible() {
+        val b = bar ?: return
+        if (!barCfg.enabled || attached || activeCallback != null) return
+        val spec = buildSpec()
+        val cb = BarCallback()
+        attachSeq++
+        val seq = attachSeq
+        activeCallback = cb
+        activeSpec = null
+        io.execute {
+            val status = try { b.attach(cb, spec) } catch (_: Throwable) { -1 }
+            main.post {
+                if (seq != attachSeq || bar !== b || activeCallback !== cb) return@post
+                if (status == BarContract.STATUS_OK || status == BarContract.STATUS_UNSUPPORTED) {
+                    attached = true
+                    activeSpec = spec
+                    pushSpecIfNeeded()
+                } else {
+                    activeCallback = null
+                }
+            }
+        }
+    }
+
+    private fun pushSpecIfNeeded() {
+        val b = bar ?: return
+        val cb = activeCallback ?: return
+        if (!attached) return
+        val spec = buildSpec()
+        val old = activeSpec
+        if (old != null && old.sameAs(spec) && old.version == spec.version) return
+        activeSpec = spec
+        io.execute {
+            try { b.setSpec(cb, spec) } catch (_: Throwable) {}
+        }
+    }
+
+    private fun detachAndRelease() {
+        val b = bar
+        val cb = activeCallback
+        attachSeq++
+        activeCallback = null
+        attached = false
+        activeSpec = null
+        barState = null
+        sheetOpen = false
+        hideAckSent = false
+        releaseSlot(barSlot)
+        releaseSlot(sheetSlot)
+        barHits.clear()
+        sheetHits.clear()
+        updateOverlay(false)
+        val disabled = buildSpec().apply { enabled = false }
+        io.execute {
+            if (b != null && cb != null) {
+                try { b.setSpec(cb, disabled) } catch (_: Throwable) {}
+                try { b.detach(cb) } catch (_: Throwable) {}
+            }
+            main.post { releaseLease() }
+        }
+    }
+
+    private fun buildSpec(): BarSpec {
+        val density = context.resources.displayMetrics.density
+        val scale = when (barCfg.size) {
+            "s" -> 0.88f
+            "l" -> 1.14f
+            else -> 1f
+        }
+        val keyPx = ((42f * scale).toInt().coerceAtLeast(32) * density).toInt()
+        val bandPx = keyPx + ((12 + 8) * density).toInt()
+        return BarSpec().apply {
+            version = BarContract.VERSION
+            enabled = barCfg.enabled
+            hideByd = barCfg.hideByd
+            this.bandPx = bandPx
+            autoHide = if (barCfg.autoHide) BarContract.AUTOHIDE_FULLSCREEN else BarContract.AUTOHIDE_OFF
+            edgePx = (28f * density).toInt().coerceAtLeast(16)
+            homeShowsNavigation = false
+            compactBand = false
+            topBar = false
+        }
+    }
+
+    private inner class BarCallback : IBarCallback.Stub() {
+        override fun onSurface(surface: Int, generation: Int, target: Surface?, width: Int, height: Int, densityDpi: Int) {
+            if (target == null) return
+            main.post { if (activeCallback === this) handleSurface(surface, generation, target, width, height, densityDpi) }
+        }
+
+        override fun onSurfaceGone(surface: Int, generation: Int) {
+            main.post { if (activeCallback === this) handleSurfaceGone(surface, generation) }
+        }
+
+        override fun onTouch(surface: Int, event: MotionEvent?) {
+            if (event == null) return
+            val copy = try { MotionEvent.obtain(event) } catch (_: Throwable) { null } ?: return
+            main.post {
+                try {
+                    if (activeCallback === this) handleTouch(surface, copy)
+                } finally {
+                    try { copy.recycle() } catch (_: Throwable) {}
+                }
+            }
+        }
+
+        override fun onKey(surface: Int, event: KeyEvent?) {
+            if (event == null) return
+            if (surface == BarContract.SURFACE_SHEET && event.action == KeyEvent.ACTION_UP && event.keyCode == KeyEvent.KEYCODE_BACK) {
+                main.post { if (activeCallback === this) closeSheet() }
+            }
+        }
+
+        override fun onApps(apps: BarApps?) {
+            if (apps == null) return
+            val copy = BarApps().apply {
+                foreground = apps.foreground
+                foregroundHome = apps.foregroundHome
+                fullscreen = apps.fullscreen
+                running = apps.running.copyOf()
+            }
+            main.post {
+                if (activeCallback !== this) return@post
+                barApps = copy
+                maybeRenderBar()
+            }
+        }
+
+        override fun onState(state: BarState?) {
+            if (state == null) return
+            val copy = state.copy()
+            main.post { if (activeCallback === this) handleState(copy) }
+        }
+
+        override fun onPing(token: Long) {
+            main.post {
+                val b = bar
+                val cb = activeCallback
+                if (b != null && cb != null) {
+                    try { b.pong(cb, token) } catch (_: Throwable) {}
+                }
+            }
+        }
+
+        override fun onLaunchResult(requestId: Int, status: Int) {}
+
+        override fun onDetached(reason: Int) {
+            main.post {
+                if (activeCallback !== this) return@post
+                attached = false
+                activeCallback = null
+                activeSpec = null
+                barState = null
+                sheetOpen = false
+                hideAckSent = false
+                releaseSlot(barSlot)
+                releaseSlot(sheetSlot)
+                barHits.clear()
+                sheetHits.clear()
+                updateOverlay(false)
+            }
+        }
+    }
+
+    private val noopCallback = object : IBarCallback.Stub() {
+        override fun onSurface(surface: Int, generation: Int, target: Surface?, width: Int, height: Int, densityDpi: Int) {}
+        override fun onSurfaceGone(surface: Int, generation: Int) {}
+        override fun onTouch(surface: Int, event: MotionEvent?) {}
+        override fun onKey(surface: Int, event: KeyEvent?) {}
+        override fun onApps(apps: BarApps?) {}
+        override fun onState(state: BarState?) {}
+        override fun onPing(token: Long) {}
+        override fun onLaunchResult(requestId: Int, status: Int) {}
+        override fun onDetached(reason: Int) {}
+    }
+
+    private fun updateOverlay(up: Boolean) {
+        if (overlayBarUp == up) return
+        overlayBarUp = up
+        listener?.invoke(up)
+    }
+
+    // ── Surfacing / drawing ─────────────────────────────────────────────────────────────────────────────────────
+
+    private class SurfaceSlot(val id: Int) {
+        var surface: Surface? = null
+        var generation = 0
+        var width = 0
+        var height = 0
+        var dpi = 160
+        var drawnGeneration = -1
+    }
+
+    private fun releaseSlot(slot: SurfaceSlot) {
+        try { slot.surface?.release() } catch (_: Throwable) {}
+        slot.surface = null
+        slot.generation = 0
+        slot.width = 0
+        slot.height = 0
+        slot.drawnGeneration = -1
+    }
+
+    private fun handleSurface(surface: Int, generation: Int, target: Surface, width: Int, height: Int, densityDpi: Int) {
+        val slot = when (surface) {
+            BarContract.SURFACE_BAR -> barSlot
+            BarContract.SURFACE_SHEET -> sheetSlot
+            else -> {
+                try { target.release() } catch (_: Throwable) {}
+                return
+            }
+        }
+        if (slot.surface != null && slot.generation != generation) {
+            try { slot.surface?.release() } catch (_: Throwable) {}
+        }
+        slot.surface = target
+        slot.generation = generation
+        slot.width = width
+        slot.height = height
+        slot.dpi = if (densityDpi > 0) densityDpi else context.resources.displayMetrics.densityDpi
+        if (slot === barSlot) {
+            pressedBarHit = null
+            pressedBarKey = null
+            renderBar()
+        } else {
+            if (barState?.expanded == true) sheetOpen = true
+            renderSheet()
+        }
+    }
+
+    private fun handleSurfaceGone(surface: Int, generation: Int) {
+        val slot = when (surface) {
+            BarContract.SURFACE_BAR -> barSlot
+            BarContract.SURFACE_SHEET -> sheetSlot
+            else -> return
+        }
+        if (slot.surface != null && (slot.generation == generation || generation == 0)) {
+            try { slot.surface?.release() } catch (_: Throwable) {}
+            slot.surface = null
+            slot.generation = 0
+            slot.width = 0
+            slot.height = 0
+            slot.drawnGeneration = -1
+        }
+        if (slot === sheetSlot) {
+            sheetOpen = false
+            sheetHits.clear()
+            pressedSheetHit = null
+            pressedSheetKey = null
+        } else {
+            barHits.clear()
+            pressedBarHit = null
+            pressedBarKey = null
+        }
+    }
+
+    private fun lockDraw(slot: SurfaceSlot, block: (Canvas) -> Unit): Boolean {
+        val surf = slot.surface ?: return false
+        val w = slot.width
+        val h = slot.height
+        if (w <= 0 || h <= 0) return false
+        var canvas: Canvas? = null
+        return try {
+            canvas = surf.lockCanvas(Rect(0, 0, w, h))
+            if (canvas == null) return false
+            block(canvas)
+            true
+        } catch (_: Throwable) {
+            false
+        } finally {
+            if (canvas != null) {
+                try { surf.unlockCanvasAndPost(canvas) } catch (_: Throwable) {}
+            }
+        }
+    }
+
+    private fun maybeRenderBar() {
+        val sig = barSignature()
+        if (sig == lastBarSig) return
+        renderBar()
+    }
+
+    private fun barSignature(): String {
+        val s = snapshot
+        return buildString {
+            append(lookVersion).append('|').append(barCfg.hashCode()).append('|').append(rightHandDrive)
+            append('|').append(appsVersion).append('|').append(barApps?.foreground)
+            append('|').append(barState?.autoHidden).append(',').append(barState?.revealed)
+            append('|').append(s?.climateOn).append(',').append(s?.climateAuto).append(',')
+                .append(s?.driverTempC).append(',').append(s?.passengerTempC).append(',')
+                .append(s?.fanLevel).append(',').append(s?.climateZones).append(',')
+                .append(s?.seatHeat?.getOrNull(0)).append(',').append(s?.seatVent?.getOrNull(0)).append(',')
+                .append(s?.defrostFront).append(',').append(s?.defrostRear).append(',').append(s?.recirc)
+        }
+    }
+
+    private fun renderBar() {
+        val slot = barSlot
+        if (slot.surface == null) return
+        lastBarSig = barSignature()
+        val st = barState
+        val hidden = st?.let { it.autoHidden && !it.revealed } ?: false
+        val lk = look
+        val cfg = barCfg
+        val ok = lockDraw(slot) { c ->
+            barHits.clear()
+            if (!cfg.enabled || hidden) {
+                c.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+                if (hidden && slot.height <= (36f * slot.dpi / 160f).toInt()) {
+                    val d = slot.dpi / 160f
+                    val hw = Math.min(slot.width * 0.14f, 64f * d)
+                    val hh = Math.max(3f * d, 4f)
+                    val cy = slot.height * 0.45f
+                    val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        style = Paint.Style.FILL
+                        color = LookResolver.withAlpha(lk.text, 0.34f)
+                    }
+                    c.drawRoundRect(slot.width / 2f - hw / 2f, cy - hh / 2f, slot.width / 2f + hw / 2f, cy + hh / 2f, hh / 2f, hh / 2f, p)
+                }
+            } else {
+                SystemBarPainter.drawBar(
+                    c, slot.width, slot.height, slot.dpi,
+                    context.resources.configuration.fontScale,
+                    context, lk, cfg, snapshot, rightHandDrive,
+                    { entry -> resolveDock(entry) },
+                    pressedBarKey, barHits, barActions
+                )
+            }
+        }
+        if (ok && !hidden && cfg.enabled && slot.drawnGeneration != slot.generation) {
+            slot.drawnGeneration = slot.generation
+            val b = bar
+            val cb = activeCallback
+            if (b != null && cb != null) {
+                try { b.drawn(cb, BarContract.SURFACE_BAR, slot.generation) } catch (_: Throwable) {}
+            }
+        }
+    }
+
+    private fun maybeRenderSheet() {
+        if (!sheetOpen) return
+        val sig = sheetSignature()
+        if (sig == lastSheetSig) return
+        renderSheet()
+    }
+
+    private fun sheetSignature(): String {
+        val s = snapshot
+        return buildString {
+            append(lookVersion).append('|').append(barCfg.zones).append('|')
+            append(s?.climateOn).append(',').append(s?.climateAuto).append(',').append(s?.sync).append(',')
+                .append(s?.climateZones).append(',').append(s?.driverTempC).append(',').append(s?.passengerTempC).append(',')
+                .append(s?.cabinTempC).append(',').append(s?.fanLevel).append(',').append(s?.airDirection).append(',')
+                .append(s?.ventOnly).append(',').append(s?.acCompressor).append(',').append(s?.recirc).append(',')
+                .append(s?.steeringHeat).append(',').append(s?.seatHeat?.contentToString()).append(',')
+                .append(s?.seatVent?.contentToString()).append(',').append(s?.defrostFront).append(',').append(s?.defrostRear)
+        }
+    }
+
+    private fun renderSheet() {
+        val slot = sheetSlot
+        val surf = slot.surface
+        if (surf == null) return
+        lastSheetSig = sheetSignature()
+        if (!sheetOpen) {
+            lockDraw(slot) { c -> c.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR) }
+            return
+        }
+        val lk = look
+        val cfg = barCfg
+        val snap = snapshot
+        lockDraw(slot) { c ->
+            sheetHits.clear()
+            ClimateSheetPainter.drawSheet(
+                c, slot.width, slot.height, slot.dpi,
+                context.resources.configuration.fontScale,
+                lk, snap, cfg, pressedSheetKey, sheetHits, sheetActions
+            )
+        }
+    }
+
+    // ── State / auto-hide / expanded sheet ──────────────────────────────────────────────────────────────────────
+
+    private fun handleState(st: BarState) {
+        barState = st
+        val up = (st.phase == BarContract.PHASE_UP || st.phase == BarContract.PHASE_STARTING) && st.platform == BarContract.PLATFORM_OK
+        updateOverlay(up)
+        if (!st.expanded && sheetOpen) {
+            sheetOpen = false
+            sheetHits.clear()
+            pressedSheetHit = null
+            pressedSheetKey = null
+        }
+        if (st.autoHidden && !st.revealed && !st.expanded) {
+            main.removeCallbacks(revealHideRunnable)
+            if (!hideAckSent) {
+                hideAckSent = true
+                val b = bar
+                val cb = activeCallback
+                if (b != null && cb != null) {
+                    try { b.setRevealed(cb, false) } catch (_: Throwable) {}
+                }
+            }
+        } else {
+            hideAckSent = false
+            if (st.autoHidden && st.revealed) scheduleRevealHide()
+            else main.removeCallbacks(revealHideRunnable)
+        }
+        renderBar()
+        if (sheetOpen && sheetSlot.surface != null) maybeRenderSheet()
+    }
+
+    private fun scheduleRevealHide() {
+        main.removeCallbacks(revealHideRunnable)
+        if (sheetOpen) return
+        val st = barState ?: return
+        if (st.autoHidden && st.revealed) main.postDelayed(revealHideRunnable, 5_000L)
+    }
+
+    private fun openSheet() {
+        val b = bar ?: return
+        val cb = activeCallback ?: return
+        if (sheetOpen) return
+        sheetOpen = true
+        try { b.setExpanded(cb, true) } catch (_: Throwable) {
+            sheetOpen = false
+        }
+    }
+
+    private fun closeSheet() {
+        if (!sheetOpen && sheetSlot.surface == null) return
+        sheetOpen = false
+        sheetHits.clear()
+        pressedSheetHit = null
+        pressedSheetKey = null
+        val b = bar
+        val cb = activeCallback
+        if (b != null && cb != null) {
+            try { b.setExpanded(cb, false) } catch (_: Throwable) {}
+        }
+        renderSheet()
+        renderBar()
+        if (barState?.autoHidden == true && barState?.revealed == true) scheduleRevealHide()
+    }
+
+    // ── Touch input ─────────────────────────────────────────────────────────────────────────────────────────────
+
+    private fun findHit(hits: List<BarHit>, x: Float, y: Float): BarHit? {
+        for (i in hits.indices.reversed()) {
+            if (hits[i].rect.contains(x, y)) return hits[i]
+        }
+        return null
+    }
+
+    private fun handleTouch(surfaceId: Int, ev: MotionEvent) {
+        if (surfaceId != BarContract.SURFACE_BAR && surfaceId != BarContract.SURFACE_SHEET) return
+        val st = barState
+        val edge = surfaceId == BarContract.SURFACE_BAR && st?.autoHidden == true && !st.revealed && !sheetOpen
+        if (edge) {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    edgeDown = true
+                    edgeStartY = ev.y
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (edgeDown && edgeStartY - ev.y > 8f * context.resources.displayMetrics.density) {
+                        edgeDown = false
+                        val b = bar
+                        val cb = activeCallback
+                        if (b != null && cb != null) {
+                            try { b.setRevealed(cb, true) } catch (_: Throwable) {}
+                        }
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> edgeDown = false
+            }
+            return
+        }
+        if (surfaceId == BarContract.SURFACE_BAR) {
+            if (st?.autoHidden == true && st.revealed) scheduleRevealHide()
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    val hit = findHit(barHits, ev.x, ev.y)
+                    pressedBarHit = hit
+                    pressedBarKey = hit?.key
+                    downX = ev.x
+                    downY = ev.y
+                    longFired = false
+                    longTarget = hit?.longAction
+                    main.removeCallbacks(longPressRunnable)
+                    if (longTarget != null) main.postDelayed(longPressRunnable, 550L)
+                    if (hit != null) renderBar()
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (Math.abs(ev.x - downX) > touchSlop || Math.abs(ev.y - downY) > touchSlop) {
+                        main.removeCallbacks(longPressRunnable)
+                        longTarget = null
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    main.removeCallbacks(longPressRunnable)
+                    val hit = pressedBarHit
+                    val firedLong = longFired
+                    pressedBarHit = null
+                    pressedBarKey = null
+                    longTarget = null
+                    if (hit != null && !firedLong) {
+                        try { hit.action() } catch (_: Throwable) {}
+                    }
+                    renderBar()
+                    if (st?.autoHidden == true && st.revealed) scheduleRevealHide()
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    main.removeCallbacks(longPressRunnable)
+                    pressedBarHit = null
+                    pressedBarKey = null
+                    longTarget = null
+                    longFired = false
+                    renderBar()
+                }
+            }
+        } else {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    val hit = findHit(sheetHits, ev.x, ev.y)
+                    pressedSheetHit = hit
+                    pressedSheetKey = hit?.key
+                    downX = ev.x
+                    downY = ev.y
+                    if (hit != null) renderSheet()
+                }
+                MotionEvent.ACTION_UP -> {
+                    val hit = pressedSheetHit
+                    pressedSheetHit = null
+                    pressedSheetKey = null
+                    if (hit != null) {
+                        try { hit.action() } catch (_: Throwable) {}
+                    }
+                    renderSheet()
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    pressedSheetHit = null
+                    pressedSheetKey = null
+                    renderSheet()
+                }
+            }
+        }
+    }
+
+    // ── Actions ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+    private val barActions = object : BarActions {
+        override fun nav(action: String) = handleNav(action)
+        override fun navLong(action: String) { openLauncherScreen(BarContract.OPEN_BAR_EDITOR) }
+        override fun dock(entry: String) = launchDock(entry)
+        override fun dockLong(entry: String) { openLauncherScreen(BarContract.OPEN_BAR_EDITOR) }
+        override fun mode() { openLauncherScreen(BarContract.OPEN_MODES) }
+        override fun climate(action: String) { ClimateActions.send(action, snapshot, barCfg, rails) }
+        override fun openClimate() { openSheet() }
+    }
+
+    private val sheetActions = object : SheetActions {
+        override fun close() { closeSheet() }
+        override fun command(cmd: VehicleCommand) {
+            try { rails.command(cmd, null) } catch (_: Throwable) {}
+        }
+    }
+
+    private fun handleNav(action: String) {
+        when (action) {
+            "back" -> { if (!sendKey(BarContract.KEY_BACK)) shellKey(4) }
+            "home" -> openLauncherScreen(BarContract.OPEN_HOME)
+            "recents" -> { if (!sendKey(BarContract.KEY_RECENTS)) shellKey(187) }
+            "split" -> requestSplit()
+            "screen_off", "screenoff" -> { if (!sendKey(BarContract.KEY_SCREEN_OFF)) shellKey(26) }
+            "rotate" -> {
+                try { rails.command(VehicleCommand.of(VehicleCommand.ROTATE_SCREEN), null) } catch (_: Throwable) {}
+            }
+            "settings" -> openCarSettings()
+            "apps", "drawer" -> openLauncherScreen(BarContract.OPEN_DRAWER)
+        }
+    }
+
+    /** Public for the home's own bar: inject Back/Home/Recents/Screen-off through core when available. */
+    fun sendKey(key: Int): Boolean {
+        val b = bar ?: return false
+        val cb = activeCallback ?: noopCallback
+        return try {
+            b.key(cb, key)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun shellKey(code: Int) {
+        io.execute {
+            try { Runtime.getRuntime().exec(arrayOf("sh", "-c", "input keyevent $code")).waitFor() } catch (_: Throwable) {}
+        }
+    }
+
+    private fun openLauncherScreen(what: String) {
+        val b = bar
+        val cb = activeCallback
+        if (b != null && cb != null) {
+            val req = nextRequestId()
+            io.execute { try { b.launchSelf(cb, what, req) } catch (_: Throwable) {} }
+            return
+        }
+        try {
+            val i = Intent(BarContract.ACTION_OPEN)
+                .setComponent(ComponentName(BarContract.LAUNCHER_PACKAGE, BarContract.LAUNCHER_ENTRY))
+                .putExtra(BarContract.EXTRA_OPEN, what)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            context.startActivity(i)
+        } catch (_: Throwable) {}
+    }
+
+    private fun launchDock(entry: String) {
+        val canonical = normalizeDock(entry)
+        when {
+            canonical == "drawer" || canonical == "apps" -> openLauncherScreen(BarContract.OPEN_DRAWER)
+            canonical == "od" -> launchCorePage("dashboard")
+            canonical.startsWith("mode:") -> openLauncherScreen(BarContract.OPEN_MODES)
+            canonical.startsWith("sc:") -> {
+                val pkg = listOf("com.byd.avc", "com.byd.camera", "com.byd.avm", "com.android.camera2")
+                    .firstOrNull { isInstalled(it) }
+                if (pkg != null) launchPackageViaCore(pkg)
+            }
+            else -> {
+                val pkg = when {
+                    canonical.startsWith("app:") -> canonical.removePrefix("app:")
+                    else -> dockRole(canonical)?.let { InstalledApps.defaultPackageFor(context, it) }
+                }
+                if (pkg != null) launchPackageViaCore(pkg)
+                else toast("App não encontrado")
+            }
+        }
+    }
+
+    private fun launchPackageViaCore(pkg: String) {
+        val b = bar
+        val cb = activeCallback
+        if (b != null && cb != null) {
+            val req = nextRequestId()
+            io.execute { try { b.launch(cb, pkg, req) } catch (_: Throwable) {} }
+            return
+        }
+        try {
+            val launch = context.packageManager.getLaunchIntentForPackage(pkg) ?: return
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            context.startActivity(launch)
+        } catch (_: Throwable) {}
+    }
+
+    private fun launchCorePage(page: String) {
+        val b = bar
+        val cb = activeCallback
+        if (b != null && cb != null) {
+            val req = nextRequestId()
+            io.execute { try { b.launchCore(cb, page, req) } catch (_: Throwable) {} }
+            return
+        }
+        try {
+            val i = Intent(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_LAUNCHER)
+                .setClassName("com.overdrive.app", BarContract.CORE_MAIN_ACTIVITY)
+                .putExtra(BarContract.EXTRA_CORE_PAGE, page)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            context.startActivity(i)
+        } catch (_: Throwable) {}
+    }
+
+    private fun openCarSettings() {
+        val candidates = listOf(
+            "com.byd.carsettings", "com.byd.car.settings", "com.byd.settings", "com.byd.systemsettings",
+            "com.byd.autosettings", "com.byd.vehiclesettings", "com.byd.vehicle.settings"
+        )
+        val pkg = candidates.firstOrNull { isInstalled(it) }
+        if (pkg != null) { launchPackageViaCore(pkg); return }
+        if (isInstalled("com.overdrive.app")) { launchCorePage("settings"); return }
+        try { context.startActivity(Intent(android.provider.Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Throwable) {}
+    }
+
+    private var requestSeq = 0
+    private fun nextRequestId(): Int {
+        requestSeq++
+        return requestSeq
+    }
+
+    /** Split-screen key: docks the app in front, or a maps + media pair when on the launcher. */
+    fun requestSplit() {
+        val ba = barApps
+        val fg = ba?.foreground
+        val onLauncher = ba?.foregroundHome == true || fg == null || fg == context.packageName
+        if (!onLauncher) {
+            postAppsLaunch(JSONObject().put("package", fg).put("split", true))
+            return
+        }
+        val primary = InstalledApps.defaultPackageFor(context, "maps")
+            ?: InstalledApps.defaultPackageFor(context, "music")
+        val secondary = InstalledApps.defaultPackageFor(context, "music")?.takeIf { it != primary }
+            ?: InstalledApps.defaultPackageFor(context, "phone")?.takeIf { it != primary }
+        when {
+            primary != null && secondary != null ->
+                postAppsLaunch(JSONObject().put("package", primary).put("secondaryPackage", secondary).put("split", true))
+            primary != null -> postAppsLaunch(JSONObject().put("package", primary).put("split", true))
+            else -> toast("Nenhum app para dividir a tela")
+        }
+    }
+
+    private fun postAppsLaunch(body: JSONObject) {
+        io.execute {
+            val conn = try {
+                (URL("http://127.0.0.1:8080/api/apps/launch").openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 1500
+                    readTimeout = 2500
+                    requestMethod = "POST"
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json")
+                }
+            } catch (_: Throwable) {
+                return@execute
+            }
+            try {
+                val bytes = body.toString().toByteArray(Charsets.UTF_8)
+                conn.setFixedLengthStreamingMode(bytes.size)
+                conn.outputStream.use { it.write(bytes) }
+                val code = conn.responseCode
+                val text = try {
+                    val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                    stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                } catch (_: Throwable) { "" }
+                if (code !in 200..299 || text.contains("\"success\":false")) toast("Não foi possível abrir em tela dividida")
+            } catch (_: Throwable) {
+                toast("Não foi possível abrir em tela dividida")
+            } finally {
+                try { conn.disconnect() } catch (_: Throwable) {}
+            }
+        }
+    }
+
+    private fun toast(msg: String) {
+        main.post { try { Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() } catch (_: Throwable) {} }
+    }
+
+    private fun isInstalled(pkg: String): Boolean = try {
+        context.packageManager.getPackageInfo(pkg, 0); true
+    } catch (_: Throwable) { false }
+
+    private fun normalizeDock(entry: String): String = when (entry) {
+        "maps" -> "role:maps"
+        "music" -> "role:media"
+        "camera" -> "role:cameras"
+        "phone" -> "role:phone"
+        "overdrive" -> "od"
+        else -> entry
+    }
+
+    private fun dockRole(canonical: String): String? = when (canonical) {
+        "role:maps" -> "maps"
+        "role:media" -> "music"
+        "role:phone" -> "phone"
+        "role:cameras" -> "camera"
+        "waze" -> "waze"
+        else -> null
+    }
+
+    private fun resolveDock(entry: String): Pair<Drawable?, String?> {
+        val canonical = normalizeDock(entry)
+        val roleLabel = when (canonical) {
+            "role:maps" -> "Mapas"
+            "role:media" -> "Mídia"
+            "role:phone" -> "Telefone"
+            "role:cameras" -> "Câmeras"
+            "od" -> "OverDrive"
+            "drawer", "apps" -> "Apps"
+            "waze" -> "Waze"
+            else -> when {
+                canonical.startsWith("mode:") -> "Modo"
+                canonical.startsWith("sc:") -> "Câmera"
+                canonical.startsWith("app:") -> canonical.removePrefix("app:").substringAfterLast('.')
+                else -> canonical
+            }
+        }
+        if (canonical == "drawer" || canonical == "apps") return context.getDrawable(R.drawable.ic_apps) to roleLabel
+        val pkg = when {
+            canonical.startsWith("app:") -> canonical.removePrefix("app:")
+            canonical == "od" -> "com.overdrive.app"
+            canonical.startsWith("mode:") || canonical.startsWith("sc:") -> null
+            else -> dockRole(canonical)?.let { InstalledApps.defaultPackageFor(context, it) }
+        }
+        if (pkg != null) {
+            val app = apps.firstOrNull { it.pkg == pkg }
+            if (app != null) return app.icon to app.label
+            iconCache[pkg]?.let { return it.first to it.second }
+            try {
+                val pm = context.packageManager
+                val ai = pm.getApplicationInfo(pkg, 0)
+                val icon = pm.getApplicationIcon(ai)
+                val label = pm.getApplicationLabel(ai).toString().ifBlank { roleLabel ?: pkg }
+                iconCache[pkg] = icon to label
+                return icon to label
+            } catch (_: Throwable) {}
+        }
+        return null to roleLabel
+    }
+}

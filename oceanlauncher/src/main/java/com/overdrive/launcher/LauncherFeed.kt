@@ -82,6 +82,9 @@ class LauncherFeed(private val board: GlassDataBoard, private val phone: PhoneDa
     var onSummaryChanged: ((JSONObject) -> Unit)? = null
     var onSnapshotChanged: ((VehicleSnapshot?) -> Unit)? = null
     var onWeatherChanged: (() -> Unit)? = null
+    var onValuesChanged: (() -> Unit)? = null
+    private var calibratedRangeKm: Int? = null
+    val summaryCalibratedRangeKm: Int? get() = calibratedRangeKm
 
     // ── Summary fields ──────────────────────────────────────────────────────────────────────────────────────
 
@@ -238,10 +241,12 @@ class LauncherFeed(private val board: GlassDataBoard, private val phone: PhoneDa
             else -> num(r, "socPct") ?: num(bat, "socPct") ?: Float.NaN
         }
         val phev = (s != null && s.phev == VehicleSnapshot.YES) || bool(veh, "isPhev") == true
-        val rangeKm = when {
+        val carRangeKm = when {
             s != null && s.rangeKm != VehicleSnapshot.UNKNOWN -> s.rangeKm
             else -> num(r, "totalKm")?.roundToInt() ?: NONE
         }
+        // OverDrive's learned/personalized range (the battery widget's headline) replaces the car's raw figure.
+        val rangeKm = calibratedRangeKm ?: carRangeKm
         val elecRange = when {
             s != null && s.elecRangeKm != VehicleSnapshot.UNKNOWN -> s.elecRangeKm
             else -> num(r, "elecKm")?.roundToInt() ?: NONE
@@ -799,6 +804,21 @@ class LauncherFeed(private val board: GlassDataBoard, private val phone: PhoneDa
     fun applySignals(signals: Map<String, Any?>) {
         board.signals = signals
         board.publish()
+    }
+
+    /** `/api/widgets/values`: custom-widget signals plus OverDrive's learned range (`calibrated_range_km`). */
+    fun applyValues(values: Map<String, Any?>) {
+        board.signals = values
+        val cal = (values["calibrated_range_km"] as? Number)?.toDouble()?.let {
+            if (it.isFinite() && it > 0.0) it.roundToInt() else null
+        }
+        if (cal != calibratedRangeKm) {
+            calibratedRangeKm = cal
+            rebuildCards()
+            onValuesChanged?.invoke()
+        } else {
+            board.publish()
+        }
     }
 
     fun applyShortcuts(slots: List<GlassShortcutsView.Slot>) {

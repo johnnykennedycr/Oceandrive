@@ -210,6 +210,13 @@ class OceanLauncherActivity : Activity(), BarHost {
         setContentView(root)
         setupGlass()
         setupRails()
+        (application as OceanLauncherApp).systemBar.setOverlayStateListener { up ->
+            if (::bar.isInitialized) updateBar()
+            if (::root.isInitialized && look != null) {
+                if (homeInFront) sendHomeFront(true)
+                renderTopStrip()
+            }
+        }
     }
 
     override fun onStart() {
@@ -219,7 +226,7 @@ class OceanLauncherActivity : Activity(), BarHost {
         if (::host.isInitialized) host.resume()
         rails.addStateListener(stateListener)
         rails.addSnapshotListener(snapshotListener)
-        rails.connect()
+        (application as OceanLauncherApp).acquireRails("activity")
         refreshAll()
         consumePendingOpenExtra()
         try {
@@ -260,7 +267,7 @@ class OceanLauncherActivity : Activity(), BarHost {
         try { unregisterReceiver(mediaReceiver) } catch (_: Throwable) {}
         rails.removeSnapshotListener(snapshotListener)
         rails.removeStateListener(stateListener)
-        rails.disconnect()
+        (application as OceanLauncherApp).releaseRails("activity")
         closeMapOverlay()
         clearIdleFade()
         paneController?.releaseAll(PanesContract.RELEASE_KEEP_APP)
@@ -287,6 +294,7 @@ class OceanLauncherActivity : Activity(), BarHost {
         }
         if (::host.isInitialized) host.release()
         paneController?.destroy()
+        (application as OceanLauncherApp).systemBar.setOverlayStateListener(null)
         super.onDestroy()
     }
 
@@ -434,6 +442,7 @@ class OceanLauncherActivity : Activity(), BarHost {
         feed.onSummaryChanged = { onDataChanged() }
         feed.onSnapshotChanged = { onDataChanged() }
         feed.onWeatherChanged = { onDataChanged() }
+        feed.onValuesChanged = { onDataChanged() }
         feed.seatKeyMode = barCfg.seatKeys
 
         host = GlassHost(this, board, customDocsRegistry)
@@ -552,6 +561,7 @@ class OceanLauncherActivity : Activity(), BarHost {
         cfg = prefs.loadLook()
         barCfg = prefs.loadBar()
         look = resolveLook()
+        (application as OceanLauncherApp).systemBar.onConfigChanged()
         val l = look!!
         applyBackground(l)
         // host env
@@ -669,8 +679,9 @@ class OceanLauncherActivity : Activity(), BarHost {
     private fun updateBar() {
         val l = look ?: return
         grid.longPressEdit = barCfg.longPressEdit
-        bar.visibility = if (barCfg.enabled) View.VISIBLE else View.GONE
-        if (!barCfg.enabled) return
+        val overlayUp = (application as OceanLauncherApp).systemBar.overlayBarUp
+        bar.visibility = if (barCfg.enabled && !overlayUp) View.VISIBLE else View.GONE
+        if (!barCfg.enabled || overlayUp) return
         bar.update(l, barCfg, feed.lastSnapshot, feed.summaryObject(), feed.carDriveSide == "rhd") { entry ->
             dockResolver(entry)
         }
@@ -781,8 +792,9 @@ class OceanLauncherActivity : Activity(), BarHost {
     /** Tells OverDrive's main app the home's front state, theme, insets and cluster day/night. */
     private fun sendHomeFront(front: Boolean, force: Boolean = false) {
         val l = look ?: return
+        val overlayUp = (application as OceanLauncherApp).systemBar.overlayBarUp
         val top = if (::topStrip.isInitialized && topStrip.visibility == View.VISIBLE) topStrip.height else 0
-        val bottom = if (::bar.isInitialized && bar.visibility == View.VISIBLE) {
+        val bottom = if (!overlayUp && ::bar.isInitialized && bar.visibility == View.VISIBLE) {
             bar.height + ((bar.layoutParams as? LinearLayout.LayoutParams)?.bottomMargin ?: 0)
         } else 0
         val cluster = if (cfg.clusterFollowsDayNight) clusterNight() else null
@@ -829,7 +841,9 @@ class OceanLauncherActivity : Activity(), BarHost {
             else -> "Boa madrugada"
         }
         val soc = s?.socPct?.takeIf { !it.isNaN() }?.roundToInt() ?: feed.summarySocPct?.roundToInt()
-        val range = s?.rangeKm?.takeIf { it != VehicleSnapshot.UNKNOWN } ?: feed.summaryRangeKm?.roundToInt()
+        val range = feed.summaryCalibratedRangeKm
+            ?: s?.rangeKm?.takeIf { it != VehicleSnapshot.UNKNOWN }
+            ?: feed.summaryRangeKm?.roundToInt()
         val gear = when {
             s != null && s.gear != VehicleSnapshot.UNKNOWN -> when (s.gear) {
                 VehicleSnapshot.GEAR_P -> "P"; VehicleSnapshot.GEAR_R -> "R"; VehicleSnapshot.GEAR_N -> "N"
@@ -1209,16 +1223,17 @@ class OceanLauncherActivity : Activity(), BarHost {
     override fun barModeShortcut() = showCustomise("layouts")
 
     override fun barNav(action: String) {
+        val app = application as OceanLauncherApp
         when (action) {
             "back" -> onBackPressed()
             "home" -> {
                 closeAllOverlays()
                 if (editMode) exitEditMode()
-                goHome()
             }
             "apps", "drawer" -> openDrawer()
-            "recents", "split" -> runShellKey(187)
-            "screenoff", "screen_off" -> runShellKey(26)
+            "recents" -> { if (!app.systemBar.sendKey(BarContract.KEY_RECENTS)) runShellKey(187) }
+            "split" -> app.systemBar.requestSplit()
+            "screenoff", "screen_off" -> { if (!app.systemBar.sendKey(BarContract.KEY_SCREEN_OFF)) runShellKey(26) }
             "rotate" -> rails.command(VehicleCommand.of(VehicleCommand.ROTATE_SCREEN), null)
             "settings" -> openCarSettings()
             else -> {}
@@ -1254,46 +1269,7 @@ class OceanLauncherActivity : Activity(), BarHost {
     }
 
     override fun barClimate(action: String) {
-        val s = feed.lastSnapshot
-        fun tempZone(driver: Boolean): Int = when {
-            barCfg.zones == "single" -> 0
-            barCfg.zones == "dual" -> if (driver) 1 else 2
-            s != null && s.climateZones == 2 -> if (driver) 1 else 2
-            else -> 0
-        }
-        fun send(cmd: VehicleCommand) { try { rails.command(cmd, null) } catch (_: Throwable) {} }
-        when (action) {
-            "temp_driver_up" -> send(VehicleCommand(VehicleCommand.CLIMATE_STEP_TEMP).also { it.intArg = tempZone(true); it.floatArg = 0.5f })
-            "temp_driver_down" -> send(VehicleCommand(VehicleCommand.CLIMATE_STEP_TEMP).also { it.intArg = tempZone(true); it.floatArg = -0.5f })
-            "temp_pass_up" -> send(VehicleCommand(VehicleCommand.CLIMATE_STEP_TEMP).also { it.intArg = tempZone(false); it.floatArg = 0.5f })
-            "temp_pass_down" -> send(VehicleCommand(VehicleCommand.CLIMATE_STEP_TEMP).also { it.intArg = tempZone(false); it.floatArg = -0.5f })
-            "fan_cycle" -> {
-                if (s == null || s.climateOn != VehicleSnapshot.YES) send(VehicleCommand.climateOn(Float.NaN))
-                else {
-                    val cur = if (s.fanLevel == VehicleSnapshot.UNKNOWN) 0 else s.fanLevel
-                    val next = if (cur >= 7 || cur <= 0) 1 else cur + 1
-                    send(VehicleCommand(VehicleCommand.CLIMATE_SET_FAN).also { it.intArg = next })
-                }
-            }
-            "seat_cycle" -> {
-                val vent = barCfg.seatKeys == "ventilation" || barCfg.seatKeys == "vent"
-                val cur = if (vent) (s?.seatVent?.getOrNull(0) ?: 0) else (s?.seatHeat?.getOrNull(0) ?: 0)
-                val next = (cur + 1) % 3
-                send(VehicleCommand.seat(if (vent) VehicleCommand.SEAT_SET_VENT else VehicleCommand.SEAT_SET_HEAT, 0, next))
-            }
-            "defrost_front" -> {
-                val on = s?.defrostFront == VehicleSnapshot.YES
-                send(VehicleCommand(VehicleCommand.CLIMATE_SET_DEFROST).also { it.intArg = 0; it.intArg2 = if (on) 0 else 1 })
-            }
-            "defrost_rear" -> {
-                val on = s?.defrostRear == VehicleSnapshot.YES
-                send(VehicleCommand(VehicleCommand.CLIMATE_SET_DEFROST).also { it.intArg = 1; it.intArg2 = if (on) 0 else 1 })
-            }
-            "recirc" -> {
-                val on = s?.recirc == VehicleSnapshot.YES
-                send(VehicleCommand.climateSwitch(VehicleCommand.CLIMATE_SET_RECIRC, !on))
-            }
-        }
+        ClimateActions.send(action, feed.lastSnapshot, barCfg, rails)
     }
 
     // ── app drawer / overlays ────────────────────────────────────────────────────────────────────────────────
@@ -1943,7 +1919,6 @@ class OceanLauncherActivity : Activity(), BarHost {
     }
 
     private fun pollCustomValues() {
-        if (customDocLabels.isEmpty()) return
         val res = httpRequest("GET", "/api/widgets/values")
         if (res.code !in 200..299) return
         val o = try { JSONObject(res.body) } catch (_: Throwable) { return }
@@ -1955,7 +1930,7 @@ class OceanLauncherActivity : Activity(), BarHost {
             val v = if (values.isNull(k)) null else values.opt(k)
             map[k] = if (v is Number) v.toDouble() else v
         }
-        runOnUiThread { if (!isFinishing && !isDestroyed) feed.applySignals(map) }
+        runOnUiThread { if (!isFinishing && !isDestroyed) feed.applyValues(map) }
     }
 
     private fun pollProjection() {

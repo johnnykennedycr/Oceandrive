@@ -159,13 +159,6 @@
       c.restore();
     }
 
-    if (drive.brake) {
-      var br = c.createRadialGradient(w * 0.5, h * 0.73, 0, w * 0.5, h * 0.73, w * 0.20);
-      br.addColorStop(0, 'rgba(239,68,68,0.22)');
-      br.addColorStop(1, 'rgba(239,68,68,0)');
-      c.fillStyle = br;
-      c.fillRect(0, 0, w, h);
-    }
     drawGroundFx(c, w, h);
     if (drive.charging) {
       var t = Date.now() / 1000;
@@ -214,8 +207,8 @@
     c.translate(cx, cy);
     c.scale(1, ry / rx);
     var sg = c.createRadialGradient(0, 0, 0, 0, 0, rx);
-    sg.addColorStop(0, 'rgba(0,0,0,0.74)');
-    sg.addColorStop(0.62, 'rgba(0,0,0,0.42)');
+    sg.addColorStop(0, 'rgba(0,0,0,0.58)');
+    sg.addColorStop(0.62, 'rgba(0,0,0,0.30)');
     sg.addColorStop(1, 'rgba(0,0,0,0)');
     c.fillStyle = sg;
     c.beginPath();
@@ -248,8 +241,9 @@
     var ctx = cv.getContext('2d');
     var gr = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
     gr.addColorStop(0, 'rgba(255,255,255,1)');
-    gr.addColorStop(0.28, 'rgba(255,255,255,0.72)');
-    gr.addColorStop(0.62, 'rgba(255,255,255,0.20)');
+    gr.addColorStop(0.18, 'rgba(255,255,255,0.82)');
+    gr.addColorStop(0.42, 'rgba(255,255,255,0.36)');
+    gr.addColorStop(0.72, 'rgba(255,255,255,0.09)');
     gr.addColorStop(1, 'rgba(255,255,255,0)');
     ctx.fillStyle = gr;
     ctx.fillRect(0, 0, 128, 128);
@@ -257,6 +251,34 @@
     tex.minFilter = THREE.LinearFilter;
     tex.magFilter = THREE.LinearFilter;
     return tex;
+  }
+
+  function makeEnvironment(renderer) {
+    var cv = document.createElement('canvas');
+    cv.width = 512; cv.height = 256;
+    var ctx = cv.getContext('2d');
+    var g = ctx.createLinearGradient(0, 0, 0, 256);
+    g.addColorStop(0, '#b8c8d8');
+    g.addColorStop(0.42, '#8d9eae');
+    g.addColorStop(0.52, '#58616a');
+    g.addColorStop(1, '#181b1f');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 512, 256);
+    // Softbox light strips for clean paint reflections.
+    ctx.fillStyle = 'rgba(255,255,255,0.95)';
+    ctx.fillRect(60, 32, 130, 26);
+    ctx.fillRect(300, 46, 150, 20);
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.fillRect(190, 78, 90, 12);
+    var tex = new THREE.CanvasTexture(cv);
+    tex.mapping = THREE.EquirectangularReflectionMapping;
+    tex.encoding = THREE.sRGBEncoding;
+    var pmrem = new THREE.PMREMGenerator(renderer);
+    pmrem.compileEquirectangularShader();
+    var env = pmrem.fromEquirectangular(tex).texture;
+    tex.dispose();
+    pmrem.dispose();
+    return env;
   }
 
   function makeSprite(group, glowTex, color, sx, sy, x, y, z, depthTest) {
@@ -291,17 +313,17 @@
   function buildSprites(group, glowTex) {
     var rz = carL * 0.495;
     var fz = -carL * 0.50;
-    sprites.tailBar = makeSprite(group, glowTex, 0xff1408, carW * 0.86, carH * 0.095, 0, carH * 0.605, carL * 0.487, false);
-    sprites.tailL = makeSprite(group, glowTex, 0xff1c10, carW * 0.22, carH * 0.095, -carW * 0.34, carH * 0.605, carL * 0.464, false);
-    sprites.tailR = makeSprite(group, glowTex, 0xff1c10, carW * 0.22, carH * 0.095, carW * 0.34, carH * 0.605, carL * 0.464, false);
-    sprites.turnL = makeSprite(group, glowTex, 0xff8408, carW * 0.11, carH * 0.085, -carW * 0.35, carH * 0.603, carL * 0.461, false);
-    sprites.turnR = makeSprite(group, glowTex, 0xff8408, carW * 0.11, carH * 0.085, carW * 0.35, carH * 0.603, carL * 0.461, false);
-    sprites.reverseL = makeSprite(group, glowTex, 0xf4f7ff, carW * 0.14, carH * 0.085, -carW * 0.17, carH * 0.50, carL * 0.468, false);
-    sprites.reverseR = makeSprite(group, glowTex, 0xf4f7ff, carW * 0.14, carH * 0.085, carW * 0.17, carH * 0.50, carL * 0.468, false);
-    sprites.headL = makeSprite(group, glowTex, 0xfff4cf, carW * 0.20, carH * 0.10, -carW * 0.31, carH * 0.48, fz * 0.99, true);
-    sprites.headR = makeSprite(group, glowTex, 0xfff4cf, carW * 0.20, carH * 0.10, carW * 0.31, carH * 0.48, fz * 0.99, true);
-    brakeLight = new THREE.PointLight(0xff2a18, 0, carL * 1.4);
-    brakeLight.position.set(0, carH * 0.605, rz + carL * 0.10);
+    sprites.tailBar = makeSprite(group, glowTex, 0xff1408, carW * 0.72, carH * 0.080, 0, carH * 0.605, carL * 0.487, false);
+    sprites.tailL = makeSprite(group, glowTex, 0xff1c10, carW * 0.19, carH * 0.085, -carW * 0.30, carH * 0.605, carL * 0.464, false);
+    sprites.tailR = makeSprite(group, glowTex, 0xff1c10, carW * 0.19, carH * 0.085, carW * 0.30, carH * 0.605, carL * 0.464, false);
+    sprites.turnL = makeSprite(group, glowTex, 0xff8408, carW * 0.085, carH * 0.075, -carW * 0.34, carH * 0.603, carL * 0.461, false);
+    sprites.turnR = makeSprite(group, glowTex, 0xff8408, carW * 0.085, carH * 0.075, carW * 0.34, carH * 0.603, carL * 0.461, false);
+    sprites.reverseL = makeSprite(group, glowTex, 0xf4f7ff, carW * 0.12, carH * 0.075, -carW * 0.17, carH * 0.50, carL * 0.468, false);
+    sprites.reverseR = makeSprite(group, glowTex, 0xf4f7ff, carW * 0.12, carH * 0.075, carW * 0.17, carH * 0.50, carL * 0.468, false);
+    sprites.headL = makeSprite(group, glowTex, 0xfff4cf, carW * 0.18, carH * 0.09, -carW * 0.31, carH * 0.48, fz * 0.99, true);
+    sprites.headR = makeSprite(group, glowTex, 0xfff4cf, carW * 0.18, carH * 0.09, carW * 0.31, carH * 0.48, fz * 0.99, true);
+    brakeLight = new THREE.PointLight(0xff2a18, 0, carL * 1.15);
+    brakeLight.position.set(0, carH * 0.605, rz + carL * 0.08);
     group.add(brakeLight);
   }
 
@@ -337,22 +359,22 @@
     if (!modelLoaded) return;
     var blink = ((now / 1000) % 0.66) < 0.34;
     var tailOn = drive.low || drive.high;
-    var tailBase = tailOn ? 0.22 : 0;
-    var tailOp = drive.brake ? 0.88 : tailBase;
-    setSprite(sprites.tailBar, tailOp * 0.85, drive.brake ? 1.08 : 1);
-    setSprite(sprites.tailL, tailOp, drive.brake ? 1.06 : 1);
-    setSprite(sprites.tailR, tailOp, drive.brake ? 1.06 : 1);
+    var tailBase = tailOn ? 0.20 : 0;
+    var tailOp = drive.brake ? 0.78 : tailBase;
+    setSprite(sprites.tailBar, tailOp * 0.82, drive.brake ? 1.06 : 1);
+    setSprite(sprites.tailL, tailOp, drive.brake ? 1.04 : 1);
+    setSprite(sprites.tailR, tailOp, drive.brake ? 1.04 : 1);
     var amberL = blink && (drive.left || drive.hazard);
     var amberR = blink && (drive.right || drive.hazard);
-    setSprite(sprites.turnL, amberL ? 0.82 : 0, 1);
-    setSprite(sprites.turnR, amberR ? 0.82 : 0, 1);
-    setSprite(sprites.reverseL, drive.reverse ? 0.58 : 0, 1);
-    setSprite(sprites.reverseR, drive.reverse ? 0.58 : 0, 1);
-    var headOp = drive.high ? 1.0 : drive.low ? 0.72 : drive.drl ? 0.46 : drive.fogFront ? 0.36 : 0;
-    var headMul = drive.high ? 1.16 : 0.94;
+    setSprite(sprites.turnL, amberL ? 0.74 : 0, 1);
+    setSprite(sprites.turnR, amberR ? 0.74 : 0, 1);
+    setSprite(sprites.reverseL, drive.reverse ? 0.52 : 0, 1);
+    setSprite(sprites.reverseR, drive.reverse ? 0.52 : 0, 1);
+    var headOp = drive.high ? 0.95 : drive.low ? 0.68 : drive.drl ? 0.42 : drive.fogFront ? 0.32 : 0;
+    var headMul = drive.high ? 1.14 : 0.92;
     setSprite(sprites.headL, headOp, headMul);
     setSprite(sprites.headR, headOp, headMul);
-    if (brakeLight) brakeLight.intensity = drive.brake ? 1.25 : 0;
+    if (brakeLight) brakeLight.intensity = drive.brake ? 0.8 : 0;
   }
 
   function tick(t) {
@@ -436,23 +458,26 @@
       notifyFailed('webgl unavailable');
       return false;
     }
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setPixelRatio(Math.min(2.0, Math.max(1.5, window.devicePixelRatio || 1)));
     renderer.setClearColor(0x000000, 0);
     if (renderer.outputEncoding !== undefined) renderer.outputEncoding = THREE.sRGBEncoding;
     if (renderer.toneMapping !== undefined) {
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      renderer.toneMappingExposure = 1.06;
+      renderer.toneMappingExposure = 1.12;
     }
     scene = new THREE.Scene();
+    try {
+      scene.environment = makeEnvironment(renderer);
+    } catch (e) {}
     camera = new THREE.PerspectiveCamera(28, 1, 0.02, 40);
-    scene.add(new THREE.HemisphereLight(0xffffff, 0x252b36, 1.0));
-    var key = new THREE.DirectionalLight(0xffffff, 1.15);
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x1a2228, 0.62));
+    var key = new THREE.DirectionalLight(0xffffff, 1.20);
     key.position.set(2.4, 3.3, 2.6);
     scene.add(key);
-    var fill = new THREE.DirectionalLight(0x9fb4d6, 0.55);
+    var fill = new THREE.DirectionalLight(0x9fb4d6, 0.45);
     fill.position.set(-2.6, 1.8, -1.5);
     scene.add(fill);
-    var rear = new THREE.DirectionalLight(0xffffff, 0.45);
+    var rear = new THREE.DirectionalLight(0xffffff, 0.55);
     rear.position.set(-1.2, 2.2, 2.8);
     scene.add(rear);
 
@@ -466,7 +491,7 @@
 
     handleResize();
     var loader = new THREE.GLTFLoader();
-    loader.load('launcher-assets/dolphin_gs.glb', function (gltf) {
+    loader.load('launcher-assets/dolphin_gs.glb?v=2', function (gltf) {
       try {
         var model = gltf.scene;
         var box = new THREE.Box3().setFromObject(model);
@@ -479,12 +504,25 @@
         model.position.x -= center.x;
         model.position.z -= center.z;
         model.position.y -= box.min.y;
+        var maxAniso = renderer.capabilities && renderer.capabilities.getMaxAnisotropy ? renderer.capabilities.getMaxAnisotropy() : 1;
+        var aniso = Math.min(8, maxAniso || 1);
         model.traverse(function (n) {
           if (n.isMesh) {
             n.frustumCulled = false;
             if (n.material) {
-              n.material.envMapIntensity = 0.9;
-              n.material.needsUpdate = true;
+              var mats = Array.isArray(n.material) ? n.material : [n.material];
+              for (var mi = 0; mi < mats.length; mi++) {
+                var m = mats[mi];
+                m.envMapIntensity = 1.25;
+                m.needsUpdate = true;
+                var maps = [m.map, m.normalMap, m.roughnessMap, m.metalnessMap];
+                for (var k = 0; k < maps.length; k++) {
+                  if (maps[k]) {
+                    maps[k].anisotropy = aniso;
+                    maps[k].needsUpdate = true;
+                  }
+                }
+              }
             }
           }
         });
@@ -513,7 +551,7 @@
     document.body.style.background = theme.transparent ? 'transparent' : theme.panel;
     wrap.style.background = theme.transparent ? 'transparent' : ('linear-gradient(180deg, ' + theme.panel + ' 0%, ' + theme.panelAlt + ' 100%)');
     if (renderer) {
-      renderer.toneMappingExposure = theme.night ? 1.00 : 1.10;
+      renderer.toneMappingExposure = theme.night ? 1.10 : 1.18;
     }
     drawRoad();
     if (modelLoaded) renderer.render(scene, camera);
