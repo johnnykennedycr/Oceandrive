@@ -32,6 +32,48 @@ public final class LauncherStateApiHandler {
             HttpResponse.sendJson(out, r.toString());
             return true;
         }
+        if (pathOnly.equals("/api/launcher/weather") && method.equals("GET")) {
+            JSONObject r = new JSONObject();
+            r.put("success", true);
+            double lat = Double.NaN, lon = Double.NaN;
+            boolean hasLoc = false;
+            try {
+                com.overdrive.app.monitor.GpsMonitor gps = com.overdrive.app.monitor.GpsMonitor.getInstance();
+                if (gps != null && gps.hasLocation()) {
+                    lat = gps.getLatitude();
+                    lon = gps.getLongitude();
+                    hasLoc = lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180
+                            && !(lat == 0 && lon == 0);
+                }
+            } catch (Throwable ignored) {}
+            r.put("hasLocation", hasLoc);
+            if (hasLoc) {
+                try {
+                    com.overdrive.app.weather.WeatherTemperature.refreshForWidget(lat, lon, true);
+                } catch (Throwable ignored) {}
+            }
+            try {
+                com.overdrive.app.weather.WeatherForecast f =
+                        com.overdrive.app.weather.WeatherTemperature.getCachedForecast();
+                r.put("forecast", f != null ? f.toJson() : JSONObject.NULL);
+            } catch (Throwable t) {
+                r.put("forecast", JSONObject.NULL);
+            }
+            try {
+                com.overdrive.app.weather.WeatherAir a =
+                        com.overdrive.app.weather.WeatherTemperature.getCachedAir();
+                r.put("air", a != null ? a.toJson() : JSONObject.NULL);
+            } catch (Throwable t) {
+                r.put("air", JSONObject.NULL);
+            }
+            try {
+                r.put("status", com.overdrive.app.weather.WeatherTemperature.widgetStatus(hasLoc));
+            } catch (Throwable t) {
+                r.put("status", 4);
+            }
+            HttpResponse.sendJson(out, r.toString());
+            return true;
+        }
         if (pathOnly.equals("/api/launcher/vehicle") && method.equals("GET")) {
             JSONObject r = new JSONObject();
             r.put("success", true);

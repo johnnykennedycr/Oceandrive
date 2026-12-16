@@ -3,308 +3,359 @@ package com.overdrive.launcher
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
+import android.bluetooth.BluetoothAdapter
 import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
-import android.location.Address
-import android.location.Geocoder
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.Messenger
+import android.os.SystemClock
 import android.provider.Settings
-import android.util.Log
+import android.telephony.TelephonyManager
+import android.text.InputType
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
-import android.webkit.JavascriptInterface
-import android.webkit.WebResourceError
-import android.webkit.WebResourceRequest
-import android.webkit.WebView
-import android.webkit.WebViewClient
+import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.GridLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.SeekBar
-import android.widget.Space
 import android.widget.TextView
 import android.widget.Toast
+import com.overdrive.app.overlay.glass.GlassTheme
+import com.overdrive.glasskit.GlassDataBoard
+import com.overdrive.glasskit.GlassDocRegistry
+import com.overdrive.glasskit.GlassHost
+import com.overdrive.glasskit.card.CardAction
+import com.overdrive.glasskit.card.CardCatalog
+import com.overdrive.glasskit.card.CardKeys
+import com.overdrive.glasskit.card.CardOutcome
+import com.overdrive.glasskit.card.CardStyle
+import com.overdrive.glasskit.card.GlassCardActions
+import com.overdrive.glasskit.card.GlassCardTokens
+import com.overdrive.app.overlay.glass.GlassSeatsView
+import com.overdrive.app.overlay.glass.GlassShortcutsView
+import com.overdrive.rails.CommandResult
 import com.overdrive.rails.RailsClient
 import com.overdrive.rails.VehicleCommand
 import com.overdrive.rails.VehicleSnapshot
+import com.overdrive.rails.bar.BarContract
+import com.overdrive.rails.bar.HomeStatus
 import com.overdrive.rails.panes.PaneApp
 import com.overdrive.rails.panes.PaneState
 import com.overdrive.rails.panes.PanesContract
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.net.URLEncoder
+import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
- * OceanLauncher home (v0.4): thin left sidebar (single column) with clock, climate and screen keys;
- * animated 3D car (OverDrive models) driven by speed/steering/brake/turn signals; embedded Waze or the
- * connected phone projection in the right zone; selectable media app with now-playing controls; a
- * settings sheet for favorites/layout and a blind-spot calibration dialog.
+ * OceanLauncher home: the full glass-card grid with Park/Drive/Charging layouts, themes,
+ * per-mode wallpapers, editable Home, dock/climate bar, app drawer, climate panel and Customise.
  */
-class OceanLauncherActivity : Activity() {
+class OceanLauncherActivity : Activity(), BarHost {
 
-    private data class AppEntry(val label: String, val icon: Drawable, val component: ComponentName)
-
+    private lateinit var prefs: LauncherPrefs
+    private lateinit var layoutStore: LayoutStore
     private lateinit var rails: RailsClient
+    private var cfg: LookConfig = LookConfig()
+    private var barCfg: BarConfig = BarConfig()
+    private var look: ResolvedLook? = null
+
     private lateinit var root: FrameLayout
-    private lateinit var body: LinearLayout
-    private lateinit var content: FrameLayout
+    private lateinit var background: LauncherBackgroundView
+    private lateinit var column: LinearLayout
+    private lateinit var topStrip: LinearLayout
+    private lateinit var homeArea: FrameLayout
+    private lateinit var grid: LauncherGridView
+    private lateinit var bar: LauncherBar
+    private lateinit var editBar: EditBar
 
-    // Sidebar
-    private lateinit var sidebar: LinearLayout
-    private lateinit var clockView: TextView
-    private lateinit var dateView: TextView
-    private lateinit var tempValue: TextView
-    private lateinit var fanValue: TextView
-    private lateinit var recircBtn: ImageView
-    private lateinit var tempMinus: TextView
-    private lateinit var tempPlus: TextView
-    private lateinit var fanMinus: TextView
-    private lateinit var fanPlus: TextView
-    private lateinit var backBtn: ImageView
-    private lateinit var homeBtn: ImageView
-    private lateinit var settingsBtn: ImageView
-    private lateinit var tuneBtn: ImageView
-    private lateinit var appsButton: ImageView
-    private val favViews = mutableListOf<ImageView>()
-    private val sidebarStepButtons = mutableListOf<TextView>()
-    private val sidebarLabelViews = mutableListOf<TextView>()
-    private val sidebarIconButtons = mutableListOf<ImageView>()
+    private lateinit var board: GlassDataBoard
+    private lateinit var feed: LauncherFeed
+    private lateinit var host: GlassHost
+    private val customDocsRegistry = GlassDocRegistry()
+    private var customDocLabels: Map<String, String> = emptyMap()
 
-    // Car stage
-    private lateinit var carStage: CarStageView
-    private lateinit var carWebContainer: FrameLayout
-    private lateinit var carWeb: WebView
-    private lateinit var gearChips: List<TextView>
-    private lateinit var batteryView: TextView
-    private lateinit var blindSpotToggle: TextView
-    private lateinit var speedView: TextView
-    private lateinit var speedUnit: TextView
-    private lateinit var leftArrow: TextView
-    private lateinit var rightArrow: TextView
-    private lateinit var bsBanner: TextView
+    private var apps: List<AppEntry> = emptyList()
+    private var appsLoaded = false
+    private var mode: DriveMode = DriveMode.PARK
+    private var editMode = false
+    private var editLayoutMode: DriveMode = DriveMode.PARK
+    private var selectedId: String? = null
+    private val undoStack = ArrayDeque<LayoutDoc>()
+    private var topStripSig = ""
+    private var paneAppPkg: String? = null
+    private var projectionMode = "none"
+    private var steerNorm = 0f
+    private var locationLabel = "--"
+    private var gpsLat = Double.NaN
+    private var gpsLng = Double.NaN
+    private var gpsHeading = 0f
+    private var gpsCity: String? = null
+    private var gpsCityLat = Double.NaN
+    private var gpsCityLng = Double.NaN
+    private var wallpaperColorCache: Pair<String, Int?>? = null
+    private var awaitingPhoto = false
+    private var pendingPhotoMode: DriveMode? = null
+    private var phoneRefreshFuture: ScheduledFuture<*>? = null
+    private var summaryFailures = 0
+    private var summaryV = ""
+    private var lastModeUiAt = 0L
 
-    // Right zone
-    private lateinit var rightZone: FrameLayout
-    private lateinit var rightContent: LinearLayout
-    private lateinit var mapCard: FrameLayout
-    private lateinit var mapBackdrop: MapBackdropView
-    private lateinit var mapBadge: TextView
-    private lateinit var mapHint: TextView
-    private lateinit var wazePaneView: PaneSurfaceView
-    private lateinit var projPaneView: PaneSurfaceView
-    private lateinit var mediaCard: LinearLayout
-    private lateinit var mediaLabel: TextView
-    private lateinit var mediaChange: TextView
-    private lateinit var mediaArt: ImageView
-    private lateinit var mediaTitle: TextView
-    private lateinit var mediaSub: TextView
-    private lateinit var mediaPrev: ImageView
-    private lateinit var mediaToggle: ImageView
-    private lateinit var mediaNext: ImageView
-    private lateinit var climateCard: LinearLayout
-    private lateinit var climateLabel: TextView
-    private lateinit var climateValue: TextView
-    private lateinit var climateSub: TextView
-    private lateinit var locationView: TextView
-
-    // Drawer
-    private lateinit var drawerOverlay: FrameLayout
-    private lateinit var drawerPanel: LinearLayout
-    private lateinit var drawerTitle: TextView
-    private lateinit var drawerClose: TextView
-    private lateinit var appsGrid: GridLayout
-    private val appNameViews = mutableListOf<TextView>()
-    private var installedApps: List<AppEntry> = emptyList()
-    private var selectedMedia: AppEntry? = null
-
-    private var palette = DashPalettes.night
-    private var isNight = true
-
-    // 3D car
-    private var webViewReady = false
-    private var car3dReady = false
-    private var car3dFailed = false
-    private var car3dAttempts = 0
-    private var carModelId = "dolphin"
-    private var carColorHex = "#E8E8EC"
-
-    // Vehicle state
-    @Volatile private var daemonBlindSpotEnabled = false
-    private var lastLeft = false
-    private var lastRight = false
-    private var lastBsdLeft = false
-    private var lastBsdRight = false
-    private var lastGear = VehicleSnapshot.UNKNOWN
-    private var lastCharging = false
-    private var lastBrake = false
-    private var lastSpeedKmh = 0f
-    private var lastClimateZones = VehicleSnapshot.UNKNOWN
-    private var lastRecircOn = false
-    private var lastTempShort = "--\u00B0"
-    private var lastFanShort = "--"
-    private var lastClimateValue = "--"
-    private var lastClimateSub = "Toque para abrir o OverDrive"
-    @Volatile private var steerNorm = 0f
-    @Volatile private var gpsLat = Double.NaN
-    @Volatile private var gpsLng = Double.NaN
-    @Volatile private var gpsHeading = 0f
-    private var lastLocation = "--"
-
-    // Panes / projection
-    private var paneController: EmbeddedPaneController? = null
-    private var wazeSlot: EmbeddedPaneController.Slot? = null
-    private var projSlot: EmbeddedPaneController.Slot? = null
-    private var wazeAvailable = false
-    private var wazePaneFailed = false
-    private var projPaneFailed = false
-    @Volatile private var projectionMode = "none"
-
-    private val io = Executors.newSingleThreadExecutor()
     private val handler = Handler(Looper.getMainLooper())
+    private var scheduler: ScheduledExecutorService? = null
+    private var liveFuture: ScheduledFuture<*>? = null
+    private val io = Executors.newSingleThreadExecutor()
+    private var paneController: EmbeddedPaneController? = null
+    private val paneSlots = HashMap<String, EmbeddedPaneController.Slot>()
+    private val paneViewKeys = HashMap<HomePaneView, String>()
+
+    private var drawerOverlay: AppDrawerOverlay? = null
+    private var climateOverlay: ClimatePanelOverlay? = null
+    private var customiseOverlay: CustomiseOverlay? = null
+    private var addSheet: AddWidgetSheet? = null
+    private var barEditorOverlay: BarEditorOverlay? = null
+    private var mapOverlay: FrameLayout? = null
+    private var mapOverlayView: HomePaneView? = null
+    private var mapOverlaySlot: EmbeddedPaneController.Slot? = null
+    private var mapOverlayKey: String? = null
+
+    private data class AutomationRow(val id: String, val name: String, val glyph: String, val mode: String)
+    private var automations: Map<String, AutomationRow> = emptyMap()
+    private var automationsLoaded = false
+    private var shortcutSlotsRaw: List<JSONObject?> = listOf(null, null, null)
+    private var sharedPollCount = 0
+    private var idleLayer: View? = null
+    private var idleRunnable: Runnable? = null
+    private var homeInFront = false
+    private var pendingOpenExtra: String? = null
+    private var lastHomeFrontSig = ""
+    private var homeStatus: HomeStatus = HomeStatus.NONE
+    private val homeAliveMessenger = Messenger(Handler(Looper.getMainLooper()))
+
+    private val homeFrontQueryReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == BarContract.ACTION_HOME_FRONT_QUERY) sendHomeFront(homeInFront, force = true)
+        }
+    }
+
+    private val homeStatusReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == BarContract.ACTION_HOME_STATUS) {
+                homeStatus = HomeStatus.from(intent)
+                renderTopStrip(force = true)
+            }
+        }
+    }
 
     private val clockTick = object : Runnable {
         override fun run() {
-            updateClock()
+            renderTopStrip(force = true)
             handler.postDelayed(this, 15_000L)
-        }
-    }
-
-    private val car3dTimeout = Runnable { if (!car3dReady) onCar3dFailed("timeout") }
-    private val car3dRetry = Runnable {
-        if (!car3dReady && !webViewReady && car3dAttempts < 4) loadCar3dPage()
-    }
-
-    private val projectionTick = object : Runnable {
-        override fun run() {
-            io.execute {
-                val mode = queryProjectionMode()
-                runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    if (mode != projectionMode) {
-                        projectionMode = mode
-                        projPaneFailed = false
-                        updateRightZoneMode()
-                    }
-                }
-            }
-            handler.postDelayed(this, 4000L)
-        }
-    }
-
-    private val telemetryTick = object : Runnable {
-        override fun run() {
-            io.execute { pollTelemetry() }
-            handler.postDelayed(this, 3000L)
         }
     }
 
     private val mediaReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            runOnUiThread { updateMediaCard() }
+            feed.applyMedia(MediaNowService.latest)
+            renderTopStrip(force = true)
         }
     }
 
-    private val snapshotListener = RailsClient.SnapshotListener { snapshot, _ -> renderSnapshot(snapshot) }
-    private val stateListener = RailsClient.StateListener { state, reason -> renderRailsState(state, reason) }
+    private val snapshotListener = RailsClient.SnapshotListener { snapshot, changed -> onSnapshot(snapshot, changed) }
+    private val stateListener = RailsClient.StateListener { state, reason -> onRailsState(state, reason) }
+
+    // ── lifecycle ────────────────────────────────────────────────────────────────────────────────────────────
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         applyImmersive()
         rails = (application as OceanLauncherApp).rails
-        setContentView(buildUi())
-        applyPalette()
-        setupCar3d()
-        setupPanes()
-        rails.addStateListener(stateListener)
-        rails.addSnapshotListener(snapshotListener)
+        prefs = LauncherPrefs(this)
+        layoutStore = LayoutStore(this)
+        cfg = prefs.loadLook()
+        barCfg = prefs.loadBar()
+        extractOpenExtra(intent)
+        buildUi()
+        setContentView(root)
+        setupGlass()
+        setupRails()
     }
 
     override fun onStart() {
         super.onStart()
         applyImmersive()
+        homeInFront = true
+        if (::host.isInitialized) host.resume()
+        rails.addStateListener(stateListener)
+        rails.addSnapshotListener(snapshotListener)
         rails.connect()
+        refreshAll()
+        consumePendingOpenExtra()
+        try {
+            val filter = IntentFilter(BarContract.ACTION_HOME_FRONT_QUERY)
+            val statusFilter = IntentFilter(BarContract.ACTION_HOME_STATUS)
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(homeFrontQueryReceiver, filter, "com.overdrive.permission.LAUNCHER_RAILS", null, Context.RECEIVER_EXPORTED)
+                registerReceiver(homeStatusReceiver, statusFilter, "com.overdrive.permission.LAUNCHER_RAILS", null, Context.RECEIVER_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                registerReceiver(homeFrontQueryReceiver, filter, "com.overdrive.permission.LAUNCHER_RAILS", null)
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                registerReceiver(homeStatusReceiver, statusFilter, "com.overdrive.permission.LAUNCHER_RAILS", null)
+            }
+        } catch (_: Throwable) {}
+        sendHomeFront(true, force = true)
+        startPolling()
         refreshApps()
-        refreshBlindSpotStatus()
-        wazePaneFailed = false
-        projPaneFailed = false
-        updateRightZoneMode()
-        if (car3dFailed) handler.postDelayed(car3dRetry, 2500L)
-        handler.removeCallbacks(clockTick)
-        handler.post(clockTick)
-        handler.removeCallbacks(projectionTick)
-        handler.post(projectionTick)
-        handler.removeCallbacks(telemetryTick)
-        handler.post(telemetryTick)
+        refreshPhone()
         try {
             registerReceiver(mediaReceiver, IntentFilter(MediaNowService.ACTION_REFRESH))
-        } catch (_: Throwable) {
-        }
+        } catch (_: Throwable) {}
         MediaNowService.requestRefresh(this)
-        updateMediaCard()
+        feed.applyMedia(MediaNowService.latest)
+        handler.removeCallbacks(clockTick)
+        handler.post(clockTick)
     }
 
     override fun onStop() {
         super.onStop()
+        homeInFront = false
+        sendHomeFront(false, force = true)
+        try { unregisterReceiver(homeFrontQueryReceiver) } catch (_: Throwable) {}
+        try { unregisterReceiver(homeStatusReceiver) } catch (_: Throwable) {}
+        homeStatus = HomeStatus.NONE
         handler.removeCallbacks(clockTick)
-        handler.removeCallbacks(projectionTick)
-        handler.removeCallbacks(telemetryTick)
-        handler.removeCallbacks(car3dRetry)
-        try {
-            unregisterReceiver(mediaReceiver)
-        } catch (_: Throwable) {
-        }
+        stopPolling()
+        try { unregisterReceiver(mediaReceiver) } catch (_: Throwable) {}
+        rails.removeSnapshotListener(snapshotListener)
+        rails.removeStateListener(stateListener)
         rails.disconnect()
+        closeMapOverlay()
+        clearIdleFade()
         paneController?.releaseAll(PanesContract.RELEASE_KEEP_APP)
+        if (::background.isInitialized) background.setAnimated(false)
+        if (::host.isInitialized) host.pause()
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractOpenExtra(intent)
+        if (look != null) consumePendingOpenExtra()
     }
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
-        rails.removeSnapshotListener(snapshotListener)
-        rails.removeStateListener(stateListener)
-        paneController?.destroy()
-        paneController = null
-        try {
-            carWeb.removeJavascriptInterface("OceanCar")
-            carWebContainer.removeView(carWeb)
-            carWeb.destroy()
-        } catch (_: Throwable) {
-        }
+        stopPolling()
+        scheduler?.shutdownNow()
         io.shutdownNow()
+        if (::grid.isInitialized) {
+            for (v in grid.childViews().values) {
+                if (v is CarHeroView) v.destroy()
+            }
+        }
+        if (::host.isInitialized) host.release()
+        paneController?.destroy()
         super.onDestroy()
     }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (::drawerOverlay.isInitialized && drawerOverlay.visibility == View.VISIBLE) {
-            toggleDrawer()
-        } else {
-            moveTaskToBack(true)
+        when {
+            mapOverlay != null -> closeMapOverlay()
+            drawerOverlay != null -> closeDrawer()
+            climateOverlay != null -> closeClimatePanel()
+            addSheet != null -> closeAddSheet()
+            barEditorOverlay != null -> closeBarEditor()
+            customiseOverlay != null -> closeCustomise()
+            editMode -> exitEditMode()
+            else -> moveTaskToBack(true)
         }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) applyImmersive()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == PHOTO_REQUEST) {
+            awaitingPhoto = false
+            if (resultCode != RESULT_OK) return
+            val uri = data?.data
+            if (uri == null) {
+                Toast.makeText(this, "Nenhuma foto escolhida", Toast.LENGTH_SHORT).show()
+                return
+            }
+            val slot = pendingPhotoMode
+            io.execute {
+                val dest = File(filesDir, "wallpaper_${slot?.wire ?: "all"}.jpg")
+                val ok = try {
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        dest.outputStream().use { out -> input.copyTo(out) }
+                    } != null
+                } catch (_: Throwable) { false }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (!ok) {
+                        Toast.makeText(this, "Não foi possível usar essa foto", Toast.LENGTH_SHORT).show()
+                        return@runOnUiThread
+                    }
+                    prefs.setPhoto(slot, dest.absolutePath)
+                    cfg = prefs.loadLook()
+                    if (slot == null) {
+                        cfg = cfg.copy(wallpaperAll = WallpaperChoice.PHOTO, photoAll = dest.absolutePath)
+                        prefs.saveLook(cfg)
+                    } else {
+                        cfg = cfg.copy(
+                            wallpapers = cfg.wallpapers + (slot to WallpaperChoice.PHOTO),
+                            photos = cfg.photos + (slot to dest.absolutePath)
+                        )
+                        prefs.saveLook(cfg)
+                    }
+                    wallpaperColorCache = null
+                    refreshAll()
+                }
+            }
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == PHONE_PERMISSION_REQUEST) refreshPhone()
     }
 
     private fun applyImmersive() {
@@ -315,798 +366,817 @@ class OceanLauncherActivity : Activity() {
             window.navigationBarColor = Color.TRANSPARENT
             @Suppress("DEPRECATION")
             window.decorView.systemUiVisibility = (
-                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
-                    View.SYSTEM_UI_FLAG_FULLSCREEN or
-                    View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
-                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
-                    View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
-                    View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                    View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
                 )
-        } catch (_: Throwable) {
-        }
+        } catch (_: Throwable) {}
     }
 
-    private fun dp(value: Int): Int = TypedValue.applyDimension(
-        TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics
-    ).toInt()
+    // ── UI construction ──────────────────────────────────────────────────────────────────────────────────────
 
-    private fun roundRect(fill: Int, radiusDp: Int, stroke: Int? = null, strokeDp: Int = 1): GradientDrawable =
-        GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            setColor(fill)
-            cornerRadius = dp(radiusDp).toFloat()
-            if (stroke != null) setStroke(dp(strokeDp).coerceAtLeast(1), stroke)
-        }
-
-    private fun updateClock() {
-        val now = Date()
-        clockView.text = SimpleDateFormat("HH:mm", Locale.getDefault()).format(now)
-        dateView.text = SimpleDateFormat("EEE dd", Locale.getDefault()).format(now).uppercase(Locale.getDefault())
-    }
-
-    // ---------------------------------------------------------------- UI build
-
-    private fun makeIconButton(resId: Int, sizeDp: Int, padDp: Int, onClick: () -> Unit): ImageView =
-        ImageView(this).apply {
-            setImageResource(resId)
-            setPadding(dp(padDp), dp(padDp), dp(padDp), dp(padDp))
-            setOnClickListener { onClick() }
-        }
-
-    private fun makeStepButton(label: String, onClick: () -> Unit): TextView =
-        TextView(this).apply {
-            text = label
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-            setTypeface(typeface, Typeface.BOLD)
-            gravity = Gravity.CENTER
-            setOnClickListener { onClick() }
-        }
-
-    private fun buildUi(): View {
+    private fun buildUi() {
         root = FrameLayout(this)
-        body = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        root.addView(body, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
-        ))
+        background = LauncherBackgroundView(this)
+        root.addView(background, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
-        // ----- Thin left sidebar (single column) -----
-        sidebar = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(6), dp(10), dp(6), dp(8))
-        }
+        column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(column, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
-        clockView = TextView(this).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
-            setTypeface(typeface, Typeface.BOLD)
-            gravity = Gravity.CENTER
-        }
-        sidebar.addView(clockView, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ))
-        dateView = TextView(this).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
-            gravity = Gravity.CENTER
-            setPadding(0, dp(1), 0, 0)
-        }
-        sidebar.addView(dateView, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ))
-
-        // Climate block: single column, up / value / down per control.
-        val climateCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-        }
-        sidebar.addView(climateCol, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(10) })
-
-        val tempLabel = TextView(this).apply {
-            text = "TEMP"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 8f)
-            letterSpacing = 0.05f
-            gravity = Gravity.CENTER
-        }
-        sidebarLabelViews.add(tempLabel)
-        climateCol.addView(tempLabel, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ))
-        tempPlus = makeStepButton("+") { stepTemperature(1f) }
-        tempValue = TextView(this).apply {
-            text = "--\u00B0"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setTypeface(typeface, Typeface.BOLD)
-            gravity = Gravity.CENTER
-        }
-        tempMinus = makeStepButton("-") { stepTemperature(-1f) }
-        climateCol.addView(tempPlus, LinearLayout.LayoutParams(dp(36), dp(28)))
-        climateCol.addView(tempValue, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ))
-        climateCol.addView(tempMinus, LinearLayout.LayoutParams(dp(36), dp(28)))
-
-        val fanLabel = TextView(this).apply {
-            text = "VENT"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 8f)
-            letterSpacing = 0.05f
-            gravity = Gravity.CENTER
-        }
-        sidebarLabelViews.add(fanLabel)
-        climateCol.addView(fanLabel, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(6) })
-        fanPlus = makeStepButton("+") { stepFan(1) }
-        fanValue = TextView(this).apply {
-            text = "--"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setTypeface(typeface, Typeface.BOLD)
-            gravity = Gravity.CENTER
-        }
-        fanMinus = makeStepButton("-") { stepFan(-1) }
-        climateCol.addView(fanPlus, LinearLayout.LayoutParams(dp(36), dp(28)))
-        climateCol.addView(fanValue, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ))
-        climateCol.addView(fanMinus, LinearLayout.LayoutParams(dp(36), dp(28)))
-        sidebarStepButtons.addAll(listOf(tempMinus, tempPlus, fanMinus, fanPlus))
-
-        recircBtn = makeIconButton(R.drawable.ic_recirc, 30, 6) { toggleRecirc() }
-        climateCol.addView(recircBtn, LinearLayout.LayoutParams(dp(30), dp(30)).apply { topMargin = dp(4) })
-
-        sidebar.addView(Space(this), LinearLayout.LayoutParams(1, 0, 1f))
-
-        // Screen controls: 2x2 grid (back, home, car settings, launcher settings).
-        val ctrlGrid = GridLayout(this).apply {
-            columnCount = 2
-            useDefaultMargins = false
-            alignmentMode = GridLayout.ALIGN_BOUNDS
-        }
-        backBtn = makeIconButton(R.drawable.ic_back, 28, 5) {
-            if (::drawerOverlay.isInitialized && drawerOverlay.visibility == View.VISIBLE) toggleDrawer() else moveTaskToBack(true)
-        }
-        homeBtn = makeIconButton(R.drawable.ic_home, 28, 5) { goHome() }
-        settingsBtn = makeIconButton(R.drawable.ic_settings, 28, 5) { openCarSettings() }
-        tuneBtn = makeIconButton(R.drawable.ic_tune, 28, 5) { showLauncherSettings() }
-        listOf(backBtn, homeBtn, settingsBtn, tuneBtn).forEach { b ->
-            ctrlGrid.addView(b, GridLayout.LayoutParams().apply {
-                width = dp(28)
-                height = dp(28)
-                setMargins(dp(2), dp(2), dp(2), dp(2))
-            })
-        }
-        sidebarIconButtons.addAll(listOf(backBtn, homeBtn, settingsBtn, tuneBtn))
-        sidebar.addView(ctrlGrid, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ))
-
-        // Favorites 2x2 + app drawer button.
-        val favGrid = GridLayout(this).apply {
-            columnCount = 2
-            useDefaultMargins = false
-            alignmentMode = GridLayout.ALIGN_BOUNDS
-        }
-        for (i in 0 until 4) {
-            val iv = ImageView(this).apply {
-                setPadding(dp(5), dp(5), dp(5), dp(5))
-                visibility = View.INVISIBLE
-            }
-            favViews.add(iv)
-            favGrid.addView(iv, GridLayout.LayoutParams().apply {
-                width = dp(26)
-                height = dp(26)
-                setMargins(dp(1), dp(1), dp(1), dp(1))
-            })
-        }
-        sidebar.addView(favGrid, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(8) })
-        appsButton = makeIconButton(R.drawable.ic_apps, 32, 7) { toggleDrawer() }
-        sidebarIconButtons.add(appsButton)
-        sidebar.addView(appsButton, LinearLayout.LayoutParams(dp(32), dp(32)).apply { topMargin = dp(6) })
-
-        // ----- Content area -----
-        content = FrameLayout(this)
-        val contentPad = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(12), dp(12), dp(12))
-        }
-        content.addView(contentPad, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
-        ))
-        val mainArea = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        contentPad.addView(mainArea, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT
-        ))
-
-        // Car zone
-        val carZone = FrameLayout(this)
-        mainArea.addView(carZone, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.42f).apply {
-            marginEnd = dp(12)
-        })
-        carStage = CarStageView(this)
-        carZone.addView(carStage, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
-        ))
-        carStage.visibility = View.GONE
-        carWebContainer = FrameLayout(this).apply { clipToOutline = true }
-        carZone.addView(carWebContainer, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
-        ))
-        carWeb = WebView(this)
-        carWebContainer.addView(carWeb, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
-        ))
-
-        val carTop = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(10), dp(8), dp(10), 0)
-        }
-        val carTopRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        gearChips = listOf("P", "R", "N", "D").map { label ->
-            TextView(this).apply {
-                text = label
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                setTypeface(typeface, Typeface.BOLD)
-                gravity = Gravity.CENTER
-                setPadding(dp(6), dp(3), dp(6), dp(3))
-            }
-        }
-        gearChips.forEach { chip ->
-            carTopRow.addView(chip, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { marginEnd = dp(3) })
-        }
-        carTopRow.addView(Space(this), LinearLayout.LayoutParams(0, 1, 1f))
-        batteryView = TextView(this).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            setTypeface(typeface, Typeface.BOLD)
-            text = "--%"
-        }
-        carTopRow.addView(batteryView)
-        carTop.addView(carTopRow, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ))
-        val carTopRow2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END }
-        blindSpotToggle = TextView(this).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-            setTypeface(typeface, Typeface.BOLD)
-            setPadding(dp(8), dp(4), dp(8), dp(4))
-            setOnClickListener { setBlindSpotEnabled(!daemonBlindSpotEnabled) }
-        }
-        carTopRow2.addView(blindSpotToggle, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(6) })
-        carTop.addView(carTopRow2, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ))
-        carZone.addView(carTop, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP
-        ))
-
-        val carBottom = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.BOTTOM
-            setPadding(dp(12), 0, dp(12), dp(12))
-        }
-        val speedBox = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.BOTTOM }
-        speedView = TextView(this).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 40f)
-            setTypeface(typeface, Typeface.BOLD)
-            text = "--"
-        }
-        speedUnit = TextView(this).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            text = "km/h"
-            setPadding(dp(4), 0, 0, dp(7))
-        }
-        speedBox.addView(speedView)
-        speedBox.addView(speedUnit)
-        carBottom.addView(speedBox, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        val arrowsBox = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        leftArrow = TextView(this).apply {
-            text = "\u25C0"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-            setPadding(dp(5), dp(2), dp(5), dp(2))
-        }
-        rightArrow = TextView(this).apply {
-            text = "\u25B6"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-            setPadding(dp(5), dp(2), dp(5), dp(2))
-        }
-        arrowsBox.addView(leftArrow)
-        arrowsBox.addView(rightArrow)
-        carBottom.addView(arrowsBox)
-        carZone.addView(carBottom, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM
-        ))
-        bsBanner = TextView(this).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-            setTypeface(typeface, Typeface.BOLD)
-            setPadding(dp(9), dp(5), dp(9), dp(5))
-            visibility = View.GONE
-            gravity = Gravity.CENTER
-        }
-        carZone.addView(bsBanner, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-        ).apply { bottomMargin = dp(76) })
-
-        // Right zone
-        rightZone = FrameLayout(this)
-        mainArea.addView(rightZone, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.58f))
-        rightContent = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        rightZone.addView(rightContent, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
-        ))
-        mapCard = FrameLayout(this).apply {
-            isClickable = true
-            setOnClickListener { openMapOrDrawer() }
-        }
-        rightContent.addView(mapCard, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
-        ).apply { bottomMargin = dp(12) })
-        mapBackdrop = MapBackdropView(this)
-        mapCard.addView(mapBackdrop, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
-        ))
-        mapBadge = TextView(this).apply {
-            text = "MAPA"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            setTypeface(typeface, Typeface.BOLD)
-            setPadding(dp(10), dp(5), dp(10), dp(5))
-        }
-        mapCard.addView(mapBadge, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-            Gravity.TOP or Gravity.START
-        ).apply { leftMargin = dp(14); topMargin = dp(14) })
-        mapHint = TextView(this).apply {
-            text = "Toque para abrir o mapa"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            setPadding(dp(10), dp(5), dp(10), dp(5))
-        }
-        mapCard.addView(mapHint, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM or Gravity.END
-        ).apply { rightMargin = dp(14); bottomMargin = dp(14) })
-        wazePaneView = PaneSurfaceView(this).apply { visibility = View.GONE }
-        mapCard.addView(wazePaneView, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
-        ))
-
-        val cardsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        rightContent.addView(cardsRow, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, dp(120)
-        ))
-
-        // Media card with transport controls.
-        mediaCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(10), dp(14), dp(10))
-            isClickable = true
-            setOnClickListener {
-                val app = selectedMedia
-                if (app != null) launchComponent(app.component) else showMediaPicker()
-            }
-        }
-        cardsRow.addView(mediaCard, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
-            marginEnd = dp(12)
-        })
-        val mediaTop = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        mediaLabel = TextView(this).apply {
-            text = "M\u00CDDIA"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-            letterSpacing = 0.12f
-        }
-        mediaTop.addView(mediaLabel, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        mediaChange = TextView(this).apply {
-            text = "ALTERAR"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
-            setTypeface(typeface, Typeface.BOLD)
-            setPadding(dp(8), dp(3), dp(8), dp(3))
-            setOnClickListener { showMediaPicker() }
-        }
-        mediaTop.addView(mediaChange)
-        mediaCard.addView(mediaTop, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ))
-        val mediaBody = LinearLayout(this).apply {
+        topStrip = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(6), 0, 0)
+            setPadding(dp(20), dp(9), dp(20), dp(4))
         }
-        mediaArt = ImageView(this).apply { setImageResource(R.drawable.ic_apps) }
-        mediaBody.addView(mediaArt, LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginEnd = dp(8) })
-        val mediaTexts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        mediaTitle = TextView(this).apply {
-            text = "Escolher app de m\u00EDdia"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setTypeface(typeface, Typeface.BOLD)
-            maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
-        }
-        mediaSub = TextView(this).apply {
-            text = "Nenhum app selecionado"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-            maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
-        }
-        mediaTexts.addView(mediaTitle)
-        mediaTexts.addView(mediaSub)
-        mediaBody.addView(mediaTexts, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        mediaPrev = makeIconButton(R.drawable.ic_media_prev, 30, 7) { MediaNowService.press(this, "prev") }
-        mediaToggle = makeIconButton(R.drawable.ic_media_play, 30, 7) { MediaNowService.press(this, "toggle") }
-        mediaNext = makeIconButton(R.drawable.ic_media_next, 30, 7) { MediaNowService.press(this, "next") }
-        mediaBody.addView(mediaPrev, LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginEnd = dp(4) })
-        mediaBody.addView(mediaToggle, LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginEnd = dp(4) })
-        mediaBody.addView(mediaNext, LinearLayout.LayoutParams(dp(30), dp(30)))
-        mediaCard.addView(mediaBody, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ))
+        column.addView(topStrip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
-        // Climate card with outside temperature + approximate location.
-        climateCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(10), dp(14), dp(10))
-            isClickable = true
-            setOnClickListener { openOverDriveApp() }
+        homeArea = FrameLayout(this).apply {
+            setPadding(dp(14), dp(2), dp(14), dp(4))
         }
-        cardsRow.addView(climateCard, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
-        climateLabel = TextView(this).apply {
-            text = "CLIMA"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-            letterSpacing = 0.12f
-        }
-        climateCard.addView(climateLabel)
-        climateValue = TextView(this).apply {
-            text = "--"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-            setTypeface(typeface, Typeface.BOLD)
-            setPadding(0, dp(6), 0, 0)
-        }
-        climateCard.addView(climateValue)
-        climateSub = TextView(this).apply {
-            text = "Toque para abrir o OverDrive"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-            setPadding(0, dp(2), 0, 0)
-            maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
-        }
-        climateCard.addView(climateSub)
-        locationView = TextView(this).apply {
-            text = "--"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-            setPadding(0, dp(2), 0, 0)
-            maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
-        }
-        climateCard.addView(locationView)
+        column.addView(homeArea, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
-        projPaneView = PaneSurfaceView(this).apply { visibility = View.GONE }
-        rightZone.addView(projPaneView, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
-        ))
+        editBar = EditBar(this, look ?: fallbackLook(), object : EditBar.Callbacks {
+            override fun editDone() = exitEditMode()
+            override fun editUndo() = undoLayout()
+            override fun editMode(mode: DriveMode) { editLayoutMode = mode; selectedId = null; refreshHome() }
+            override fun editOpenAdd() = showAddSheet()
+            override fun editPreset() { exitEditMode(); showCustomise("layouts") }
+            override fun editSelectedResize(dw: Int, dh: Int) = resizeSelected(dw, dh)
+            override fun editSelectedOptions() { selectedPlacement()?.let { showCardOptions(it) } }
+            override fun editSelectedRemove() = removeSelected()
+            override fun editSelectedChangeApp() = changeSelectedApp()
+            override fun editDeselect() { selectedId = null; grid.selectPlacement(null); updateEditBar() }
+        })
+        editBar.visibility = View.GONE
+        column.addView(editBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            setMargins(dp(14), dp(2), dp(14), dp(4))
+        })
 
-        // ----- App drawer overlay -----
-        drawerOverlay = FrameLayout(this).apply {
-            visibility = View.GONE
-            isClickable = true
-            setOnClickListener { toggleDrawer() }
+        bar = LauncherBar(this, this)
+        column.addView(bar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            setMargins(dp(14), dp(0), dp(14), dp(8))
+        })
+        val layoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            if (homeInFront && look != null) sendHomeFront(true)
         }
-        drawerPanel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(22), dp(18), dp(22), dp(18))
-            isClickable = true
-        }
-        drawerOverlay.addView(drawerPanel, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
-        ).apply { setMargins(dp(28), dp(24), dp(28), dp(24)) })
-        val drawerHeader = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        drawerTitle = TextView(this).apply {
-            text = "APLICATIVOS"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            setTypeface(typeface, Typeface.BOLD)
-            letterSpacing = 0.12f
-        }
-        drawerHeader.addView(drawerTitle, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        drawerClose = TextView(this).apply {
-            text = "Fechar"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-            setOnClickListener { toggleDrawer() }
-        }
-        drawerHeader.addView(drawerClose)
-        drawerPanel.addView(drawerHeader, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = dp(12) })
-        val drawerScroll = ScrollView(this)
-        appsGrid = GridLayout(this).apply {
-            columnCount = 6
-            useDefaultMargins = false
-            alignmentMode = GridLayout.ALIGN_BOUNDS
-        }
-        drawerScroll.addView(appsGrid, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT
-        ))
-        drawerPanel.addView(drawerScroll, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
-        ))
-        root.addView(drawerOverlay, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
-        ))
-
-        applySidebarSide()
-        return root
+        topStrip.addOnLayoutChangeListener(layoutListener)
+        bar.addOnLayoutChangeListener(layoutListener)
     }
 
-    private fun applySidebarSide() {
-        if (!::body.isInitialized || !::content.isInitialized) return
-        val left = getSharedPreferences("ocean_launcher", MODE_PRIVATE).getString("sidebar_side", "left") != "right"
-        body.removeAllViews()
-        if (left) {
-            body.addView(sidebar, LinearLayout.LayoutParams(dp(66), LinearLayout.LayoutParams.MATCH_PARENT))
-            body.addView(content, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
-        } else {
-            body.addView(content, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
-            body.addView(sidebar, LinearLayout.LayoutParams(dp(66), LinearLayout.LayoutParams.MATCH_PARENT))
+    private fun fallbackLook(): ResolvedLook = LookResolver.resolve(this, cfg, LookResolver.ConfigCarState(
+        cfg.dayNight, Calendar.getInstance().get(Calendar.HOUR_OF_DAY) !in 7..18, 0, 0, null, 0f, 0, false
+    ))
+
+    private fun setupGlass() {
+        board = GlassDataBoard()
+        feed = LauncherFeed(board)
+        feed.onModeChanged = { m -> onModeChanged(m) }
+        feed.onSummaryChanged = { onDataChanged() }
+        feed.onSnapshotChanged = { onDataChanged() }
+        feed.onWeatherChanged = { onDataChanged() }
+        feed.seatKeyMode = barCfg.seatKeys
+
+        host = GlassHost(this, board, customDocsRegistry)
+        host.cardActions = GlassCardActions { action, done -> handleCardAction(action, done) }
+        grid = LauncherGridView(this, host).apply {
+            heroFactory = { CarHeroView(this@OceanLauncherActivity) }
+            paneFactory = { p -> createPaneView(p) }
+            onReleaseSpecial = { v ->
+                when (v) {
+                    is CarHeroView -> v.destroy()
+                    is HomePaneView -> {
+                        val key = paneViewKeys.remove(v)
+                        if (key != null) {
+                            paneSlots.remove(key)?.let { slot -> paneController?.unregister(slot) }
+                        }
+                    }
+                }
+            }
+            onEditEnter = { enterEditMode() }
+            onEditSelect = { p ->
+                this@OceanLauncherActivity.selectedId = p?.id
+                updateEditBar()
+            }
+            onEditLongPress = { p ->
+                this@OceanLauncherActivity.selectedId = p.id
+                grid.selectPlacement(p.id)
+                showCardOptions(p)
+            }
+            onEditMove = { p, cells -> movePlacement(p, cells) }
+        }
+        homeArea.addView(grid, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        paneController = EmbeddedPaneController(this, rails) { key, state -> onPaneState(key, state) }
+    }
+
+    private fun setupRails() {
+        feed.setInstalledChecker { pkg -> apps.any { it.pkg == pkg } }
+    }
+
+    // ── data & rendering ─────────────────────────────────────────────────────────────────────────────────────
+
+    private fun currentFamily(): Family = cfg.family()
+    private fun activeLayoutMode(): DriveMode = if (editMode) editLayoutMode else mode
+    private fun activeLayout(): Layout = layoutStore.doc.family(currentFamily()).active.get(activeLayoutMode())
+    private fun selectedPlacement(): Placement? = activeLayout().find(selectedId ?: "")
+
+    private fun carIsNight(): Boolean {
+        val s = feed.lastSnapshot
+        return feed.envIsNight ?: when (s?.night) {
+            VehicleSnapshot.YES -> true
+            VehicleSnapshot.NO -> false
+            else -> {
+                val h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+                h < 7 || h >= 19
+            }
         }
     }
 
-    // ---------------------------------------------------------------- Theme
-
-    private fun applyPalette() {
-        val p = palette
-        root.setBackgroundColor(p.bg)
-        sidebar.setBackgroundColor(p.panel)
-        clockView.setTextColor(p.text)
-        dateView.setTextColor(p.textMuted)
-        for (l in sidebarLabelViews) l.setTextColor(p.textMuted)
-        tempValue.setTextColor(p.text)
-        fanValue.setTextColor(p.text)
-        for (b in sidebarStepButtons) {
-            b.background = roundRect(p.chipBg, 8)
-            b.setTextColor(p.text)
-        }
-        updateClimateViews()
-        for (b in sidebarIconButtons) {
-            b.background = roundRect(p.dockButton, 20)
-            b.setColorFilter(p.text)
-        }
-        recircBtn.background = roundRect(if (lastRecircOn) p.accent else p.chipBg, 20)
-        recircBtn.setColorFilter(if (lastRecircOn) p.accentOn else p.textMuted)
-        for (f in favViews) f.background = roundRect(p.dockButton, 14)
-
-        carWebContainer.background = roundRect(p.panel, 24)
-        try {
-            carWeb.setBackgroundColor(p.panel)
-        } catch (_: Throwable) {
-        }
-        carStage.setPalette(p)
-        updateBlindSpotToggle()
-        updateGearChips()
-        batteryView.setTextColor(p.text)
-        speedView.setTextColor(p.text)
-        speedUnit.setTextColor(p.textMuted)
-
-        mapBackdrop.setPalette(p)
-        mapBadge.background = roundRect(p.chipBg, 12)
-        mapBadge.setTextColor(p.text)
-        mapHint.background = roundRect(p.chipBg, 12)
-        mapHint.setTextColor(p.text)
-        mediaCard.background = roundRect(p.panel, 18, p.panelStroke, 1)
-        mediaLabel.setTextColor(p.textMuted)
-        mediaChange.background = roundRect(p.chipBg, 10)
-        mediaChange.setTextColor(p.textMuted)
-        mediaTitle.setTextColor(p.text)
-        mediaSub.setTextColor(p.textMuted)
-        for (b in listOf(mediaPrev, mediaToggle, mediaNext)) {
-            b.background = roundRect(p.dockButton, 18)
-            b.setColorFilter(p.text)
-        }
-        updateMediaCard()
-        climateCard.background = roundRect(p.panel, 18, p.panelStroke, 1)
-        climateLabel.setTextColor(p.textMuted)
-        climateValue.setTextColor(p.text)
-        climateSub.setTextColor(p.textMuted)
-        locationView.setTextColor(p.textMuted)
-
-        val overlayBg = if (p.night) 0xCC04060A.toInt() else 0xCC1E293B.toInt()
-        drawerOverlay.setBackgroundColor(overlayBg)
-        drawerPanel.background = roundRect(p.panel, 24, p.panelStroke, 1)
-        drawerTitle.setTextColor(p.text)
-        drawerClose.background = roundRect(p.chipBg, 12)
-        drawerClose.setTextColor(p.textMuted)
-        for (nameView in appNameViews) nameView.setTextColor(p.text)
-
-        paneController?.let { ctrl ->
-            wazeSlot?.let { ctrl.setBackdrop(it, p.panel) }
-            projSlot?.let { ctrl.setBackdrop(it, p.panel) }
-        }
-        updateCarIndicators()
-        pushCar3dState(forceModel = false)
+    private fun clusterNight(): Boolean = when (cfg.dayNight) {
+        DayNightChoice.DAY -> false
+        DayNightChoice.NIGHT -> true
+        DayNightChoice.AUTO -> carIsNight()
     }
 
-    private fun updateGearChips() {
-        if (!::gearChips.isInitialized) return
-        val p = palette
-        val order = intArrayOf(
-            VehicleSnapshot.GEAR_P, VehicleSnapshot.GEAR_R, VehicleSnapshot.GEAR_N, VehicleSnapshot.GEAR_D
+    private fun resolveLook(): ResolvedLook {
+        val s = feed.lastSnapshot
+        val isNight = carIsNight()
+        val speed = s?.speedKmh?.takeIf { !it.isNaN() } ?: 0f
+        val limit = s?.speedLimitKmh?.takeIf { it != VehicleSnapshot.UNKNOWN } ?: 0
+        val wallpaperPath = cfg.photoFor(mode)
+        val wallpaperColor = if (cfg.matchWallpaper && wallpaperPath != null) {
+            val cached = wallpaperColorCache
+            if (cached != null && cached.first == wallpaperPath) cached.second
+            else WallpaperPhotos.dominantColor(wallpaperPath).also { wallpaperColorCache = wallpaperPath to it }
+        } else null
+        val paint = s?.paintArgb?.takeIf { it != 0 } ?: feed.summaryVehicleColor ?: 0
+        val ambient = s?.ambientArgb ?: 0
+        return LookResolver.resolve(this, cfg, LookResolver.ConfigCarState(
+            nightSensor = cfg.dayNight,
+            carNight = isNight,
+            paintArgb = paint,
+            ambientArgb = ambient,
+            wallpaperColor = wallpaperColor,
+            speedKmh = speed,
+            speedLimitKmh = limit,
+            charging = mode == DriveMode.CHARGING
+        ))
+    }
+
+    private fun is24h(): Boolean = when (cfg.clock24) {
+        1 -> true
+        0 -> false
+        else -> android.text.format.DateFormat.is24HourFormat(this)
+    }
+
+    private fun ambientPaused(): Boolean = cfg.reduceMotion || feed.lastSnapshot?.let {
+        it.recording == VehicleSnapshot.YES || it.thermalLevel >= VehicleSnapshot.THERMAL_WARM ||
+            (mode == DriveMode.PARK && it.sentryArmed == VehicleSnapshot.YES)
+    } ?: false
+
+    private fun effectiveWallpaperKind(): WallpaperChoice {
+        val k = cfg.wallpaperFor(mode)
+        return if (cfg.family() == Family.CLEAR && k == WallpaperChoice.ANIMATED) WallpaperChoice.STUDIO else k
+    }
+
+    private fun applyBackground(l: ResolvedLook) {
+        val kind = effectiveWallpaperKind()
+        background.update(
+            l, kind, cfg.photoFor(mode),
+            dim = if (mode == DriveMode.DRIVE) cfg.driveDim else 0f,
+            nightDarken = cfg.nightDarken,
+            animated = kind == WallpaperChoice.ANIMATED && !ambientPaused()
         )
-        for (i in gearChips.indices) {
-            val active = lastGear == order[i]
-            gearChips[i].background = roundRect(if (active) p.accent else p.chipBg, 10)
-            gearChips[i].setTextColor(if (active) p.accentOn else p.textMuted)
+    }
+
+    private fun refreshAll() {
+        cfg = prefs.loadLook()
+        barCfg = prefs.loadBar()
+        look = resolveLook()
+        val l = look!!
+        applyBackground(l)
+        // host env
+        host.env.reduceMotion = cfg.reduceMotion
+        host.env.driving = mode == DriveMode.DRIVE
+        host.env.clock24 = when (cfg.clock24) { 1 -> true; 0 -> false; else -> null }
+        host.env.lowFidelity = feed.lastSnapshot?.let { it.recording == VehicleSnapshot.YES || it.thermalLevel >= VehicleSnapshot.THERMAL_WARM } ?: false
+        host.ambientWhileDriving = cfg.weatherSkyDriving
+        host.setUnits(cfg.tyreUnit, cfg.distanceUnit == "mi")
+        feed.seatKeyMode = barCfg.seatKeys
+        feed.setWeatherClock24(is24h())
+        feed.setUnits(cfg.distanceUnit == "mi", cfg.tyreUnit)
+        grid.liveAnimations = cfg.liveCar
+        grid.longPressEdit = barCfg.longPressEdit
+        grid.refreshHostTheme(l)
+        refreshHome()
+        renderTopStrip(force = true)
+        updateBar()
+        customiseOverlay?.refreshLook(l)
+        climateOverlay?.update(l, feed.lastSnapshot)
+        if (::root.isInitialized) root.post { if (homeInFront) sendHomeFront(true) }
+    }
+
+    private fun refreshHome() {
+        clearIdleFade()
+        val l = look ?: fallbackLook()
+        val layout = activeLayout()
+        grid.update(layout, l, editMode)
+        grid.selectPlacement(selectedId)
+        updateSpecialViews()
+        updateBar()
+        updateEditBar()
+        syncPanes()
+        scheduleIdleFade()
+        if (::root.isInitialized) root.post { if (homeInFront) sendHomeFront(true) }
+    }
+
+    private fun shouldAllowIdleFade(): Boolean {
+        if (!homeInFront || editMode || cfg.idleFade == "off") return false
+        if (mode == DriveMode.DRIVE) return false
+        if (mapOverlay != null || drawerOverlay != null || climateOverlay != null || customiseOverlay != null ||
+            addSheet != null || barEditorOverlay != null) return false
+        val layout = activeLayout()
+        var cells = 0
+        for (p in layout.items) cells += p.cells.w * p.cells.h
+        return cells <= 40
+    }
+
+    private fun clearIdleFade() {
+        idleRunnable?.let { handler.removeCallbacks(it) }
+        idleRunnable = null
+        idleLayer?.let { homeArea.removeView(it) }
+        idleLayer = null
+        if (::grid.isInitialized) {
+            grid.animate().cancel()
+            grid.alpha = 1f
         }
     }
 
-    private fun updateClimateViews() {
-        if (!::tempValue.isInitialized) return
-        val p = palette
-        tempValue.text = lastTempShort
-        fanValue.text = lastFanShort
-        recircBtn.background = roundRect(if (lastRecircOn) p.accent else p.chipBg, 20)
-        recircBtn.setColorFilter(if (lastRecircOn) p.accentOn else p.textMuted)
-        climateValue.text = lastClimateValue
-        climateSub.text = lastClimateSub
-    }
-
-    // ---------------------------------------------------------------- 3D car
-
-    @SuppressLint("SetJavaScriptEnabled")
-    private fun setupCar3d() {
-        carWeb.settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            allowFileAccess = true
-            mediaPlaybackRequiresUserGesture = false
-        }
-        carWeb.isVerticalScrollBarEnabled = false
-        carWeb.isHorizontalScrollBarEnabled = false
-        carWeb.setBackgroundColor(palette.panel)
-        carWeb.webViewClient = object : WebViewClient() {
-            override fun onPageFinished(view: WebView?, url: String?) {
-                webViewReady = true
-                pushCar3dState(forceModel = true)
-                pushDriveToJs()
+    private fun scheduleIdleFade() {
+        idleRunnable?.let { handler.removeCallbacks(it) }
+        idleRunnable = null
+        if (!shouldAllowIdleFade()) {
+            if (idleLayer != null) {
+                homeArea.removeView(idleLayer)
+                idleLayer = null
+                grid.animate().cancel()
+                grid.alpha = 1f
             }
-
-            override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
-                if (request != null && request.isForMainFrame) onCar3dFailed("page error")
-            }
-        }
-        carWeb.addJavascriptInterface(CarBridge(), "OceanCar")
-        loadCar3dPage()
-    }
-
-    private fun loadCar3dPage() {
-        if (car3dAttempts >= 4) {
-            onCar3dFailed("retries exhausted")
             return
         }
-        car3dAttempts++
-        webViewReady = false
-        car3dFailed = false
-        handler.removeCallbacks(car3dTimeout)
-        handler.postDelayed(car3dTimeout, 25000L)
-        try {
-            val html = assets.open("car3d.html").bufferedReader().use { it.readText() }
-            carWeb.loadDataWithBaseURL("http://127.0.0.1:8080/", html, "text/html", "utf-8", null)
-        } catch (t: Throwable) {
-            onCar3dFailed("asset: ${t.message}")
-        }
-    }
-
-    private fun onCar3dReady() {
-        if (car3dReady || isFinishing) return
-        car3dReady = true
-        car3dFailed = false
-        handler.removeCallbacks(car3dTimeout)
-        carWebContainer.visibility = View.VISIBLE
-        carStage.visibility = View.GONE
-        pushDriveToJs()
-    }
-
-    private fun onCar3dFailed(message: String?) {
-        Log.w("OceanCar3D", "3D fallback: $message")
-        handler.removeCallbacks(car3dTimeout)
-        if (car3dReady) return
-        car3dFailed = true
-        webViewReady = false
-        carWebContainer.visibility = View.GONE
-        carStage.visibility = View.VISIBLE
-    }
-
-    inner class CarBridge {
-        @JavascriptInterface
-        fun onReady() {
-            runOnUiThread { onCar3dReady() }
-        }
-
-        @JavascriptInterface
-        fun onFailed(message: String?) {
-            runOnUiThread { onCar3dFailed(message) }
-        }
-    }
-
-    private fun evalJs(script: String) {
-        if (!webViewReady) return
-        try {
-            carWeb.evaluateJavascript(script, null)
-        } catch (_: Throwable) {
-        }
-    }
-
-    private fun colorHex(argb: Int): String = String.format(Locale.US, "#%06X", argb and 0xFFFFFF)
-
-    private fun themeJson(): String {
-        val p = palette
-        val o = JSONObject()
-        o.put("panel", colorHex(p.panel))
-        o.put("panelAlt", colorHex(p.panelAlt))
-        o.put("road", colorHex(p.road))
-        o.put("lane", colorHex(p.lane))
-        o.put("accent", colorHex(p.accent))
-        o.put("night", p.night)
-        return o.toString()
-    }
-
-    private fun pushCar3dState(forceModel: Boolean) {
-        if (!webViewReady) return
-        val model = carModelId.ifBlank { "dolphin" }
-        val js = "window.setTheme(${themeJson()});" +
-            if (forceModel) {
-                "window.setCar(${JSONObject.quote(model)}, ${JSONObject.quote(carColorHex)});"
-            } else {
-                "window.setColor(${JSONObject.quote(carColorHex)});"
+        if (idleLayer != null || !::grid.isInitialized) return
+        val delay = if (cfg.idleFade == "30s") 30_000L else 10_000L
+        val r = Runnable {
+            idleRunnable = null
+            if (!shouldAllowIdleFade() || idleLayer != null) return@Runnable
+            val layer = View(this).apply {
+                isClickable = true
+                setOnClickListener { restoreIdleCards() }
             }
-        evalJs(js)
+            idleLayer = layer
+            homeArea.addView(layer, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+            grid.animate().alpha(0f).setDuration(450L).start()
+        }
+        idleRunnable = r
+        handler.postDelayed(r, delay)
     }
 
-    private fun pushDriveToJs() {
-        if (!webViewReady) return
-        val o = JSONObject()
-        o.put("speed", lastSpeedKmh.toDouble())
-        o.put("gear", lastGear)
-        o.put("brake", lastBrake)
-        o.put("left", lastLeft)
-        o.put("right", lastRight)
-        o.put("charging", lastCharging)
-        o.put("steer", steerNorm.toDouble())
-        evalJs("window.setDrive(${o.toString()});")
+    private fun restoreIdleCards() {
+        idleLayer?.let { homeArea.removeView(it) }
+        idleLayer = null
+        grid.animate().cancel()
+        grid.animate().alpha(1f).setDuration(200L).start()
+        scheduleIdleFade()
     }
 
-    // ---------------------------------------------------------------- Panes / projection
+    private fun updateSpecialViews() {
+        val l = look ?: return
+        val s = feed.lastSnapshot
+        val summary = feed.summaryObject()
+        val model = feed.carModelId ?: s?.modelId
+        val paint = s?.paintArgb?.takeIf { it != 0 } ?: feed.summaryVehicleColor ?: 0
+        for ((_, v) in grid.childViews()) {
+            if (v is CarHeroView) {
+                v.prefsTyreUnit = cfg.tyreUnit
+                v.setLook(l, cfg.liveCar)
+                v.setVehicle(model, paint, s, summary)
+                v.setSteering(steerNorm)
+            } else if (v is HomePaneView) {
+                v.setPalette(l)
+            }
+        }
+    }
 
-    private fun setupPanes() {
-        val ctrl = EmbeddedPaneController(this, rails) { key, state -> onPaneState(key, state) }
-        paneController = ctrl
-        val ws = ctrl.Slot("ocean-map", wazePaneView)
-        ctrl.register(ws)
-        wazeSlot = ws
-        val ps = ctrl.Slot("ocean-proj", projPaneView)
-        ctrl.register(ps)
-        projSlot = ps
-        ctrl.setBackdrop(ws, palette.panel)
-        ctrl.setBackdrop(ps, palette.panel)
+    private fun updateBar() {
+        val l = look ?: return
+        grid.longPressEdit = barCfg.longPressEdit
+        bar.visibility = if (barCfg.enabled) View.VISIBLE else View.GONE
+        if (!barCfg.enabled) return
+        bar.update(l, barCfg, feed.lastSnapshot, feed.summaryObject(), feed.carDriveSide == "rhd") { entry ->
+            dockResolver(entry)
+        }
+    }
+
+    private fun normalizeDockEntry(entry: String): String = when (entry) {
+        "maps" -> "role:maps"
+        "music" -> "role:media"
+        "camera" -> "role:cameras"
+        "phone" -> "role:phone"
+        "overdrive" -> "od"
+        else -> entry
+    }
+
+    private fun dockRole(entry: String): String? = when (normalizeDockEntry(entry)) {
+        "role:maps" -> "maps"
+        "role:media" -> "music"
+        "role:phone" -> "phone"
+        "role:cameras" -> "camera"
+        "waze" -> "waze"
+        else -> null
+    }
+
+    private fun dockResolver(entry: String): Pair<Drawable?, String?> {
+        val canonical = normalizeDockEntry(entry)
+        val roleLabel = when (canonical) {
+            "role:maps" -> "Mapas"
+            "role:media" -> "Mídia"
+            "role:phone" -> "Telefone"
+            "role:cameras" -> "Câmeras"
+            "od" -> "OverDrive"
+            "drawer" -> "Apps"
+            "waze" -> "Waze"
+            else -> when {
+                canonical.startsWith("mode:") -> "Modo"
+                canonical.startsWith("sc:") -> "Câmera"
+                canonical.startsWith("app:") -> canonical.removePrefix("app:").substringAfterLast('.')
+                else -> canonical
+            }
+        }
+        if (canonical == "drawer") return getDrawable(R.drawable.ic_apps) to roleLabel
+        val pkg = when {
+            canonical.startsWith("app:") -> canonical.removePrefix("app:")
+            canonical.startsWith("mode:") || canonical.startsWith("sc:") -> null
+            else -> dockRole(canonical)?.let { InstalledApps.defaultPackageFor(this, it) }
+        }
+        val app = pkg?.let { p -> apps.firstOrNull { it.pkg == p } }
+        if (app != null) return app.icon to app.label
+        return null to roleLabel
+    }
+
+    private fun onDataChanged() {
+        look = resolveLook()
+        val l = look!!
+        applyBackground(l)
+        grid.refreshHostTheme(l)
+        updateSpecialViews()
+        updateBar()
+        renderTopStrip()
+        climateOverlay?.update(l, feed.lastSnapshot)
+        if (::root.isInitialized) root.post { if (homeInFront) sendHomeFront(true) }
+    }
+
+    private fun onSnapshot(snapshot: VehicleSnapshot, changed: Int) {
+        feed.applySnapshot(snapshot)
+    }
+
+    private fun onModeChanged(m: DriveMode) {
+        val prev = mode
+        mode = m
+        prefs.setLastMode(m)
+        if (prev != m) {
+            if (look != null) refreshAll()
+            startLivePolling()
+            updateBar()
+            renderTopStrip(force = true)
+        }
+    }
+
+    private fun onRailsState(state: RailsClient.State, reason: Int) {
+        if (state == RailsClient.State.CONNECTED) {
+            val s = rails.lastSnapshot()
+            if (s != null && s.live) feed.applySnapshot(s)
+        }
+    }
+
+    private fun extractOpenExtra(intent: Intent?) {
+        if (intent?.action != BarContract.ACTION_OPEN) return
+        intent.getStringExtra(BarContract.EXTRA_OPEN)?.takeIf { it.isNotEmpty() }?.let { pendingOpenExtra = it }
+    }
+
+    private fun consumePendingOpenExtra() {
+        val extra = pendingOpenExtra ?: return
+        pendingOpenExtra = null
+        when (extra) {
+            BarContract.OPEN_HOME -> {
+                closeAllOverlays()
+                if (editMode) exitEditMode()
+            }
+            BarContract.OPEN_DRAWER -> openDrawer()
+            BarContract.OPEN_BAR_EDITOR -> showBarEditor()
+            BarContract.OPEN_CLIMATE -> showClimatePanel()
+            BarContract.OPEN_MODES -> showCustomise("layouts")
+            else -> {}
+        }
+    }
+
+    /** Tells OverDrive's main app the home's front state, theme, insets and cluster day/night. */
+    private fun sendHomeFront(front: Boolean, force: Boolean = false) {
+        val l = look ?: return
+        val top = if (::topStrip.isInitialized && topStrip.visibility == View.VISIBLE) topStrip.height else 0
+        val bottom = if (::bar.isInitialized && bar.visibility == View.VISIBLE) {
+            bar.height + ((bar.layoutParams as? LinearLayout.LayoutParams)?.bottomMargin ?: 0)
+        } else 0
+        val cluster = if (cfg.clusterFollowsDayNight) clusterNight() else null
+        val sig = listOf(front, l.night, l.spec, cluster, top, bottom, cfg.clusterFollowsDayNight).joinToString("|")
+        if (!force && sig == lastHomeFrontSig) return
+        lastHomeFrontSig = sig
+        try {
+            val i = Intent(BarContract.ACTION_HOME_FRONT).setPackage("com.overdrive.app")
+            i.putExtra(BarContract.EXTRA_HOME_FRONT, front)
+            i.putExtra(BarContract.EXTRA_HOME_ALIVE, homeAliveMessenger)
+            i.putExtra(BarContract.EXTRA_HOME_NIGHT, l.night)
+            i.putExtra(BarContract.EXTRA_HOME_TOP, top)
+            i.putExtra(BarContract.EXTRA_HOME_BOTTOM, bottom)
+            i.putExtra(BarContract.EXTRA_HOME_SHOWS_STATUS, true)
+            i.putExtra(BarContract.EXTRA_TOP_SHOWS_STATUS, false)
+            if (cluster != null) i.putExtra(BarContract.EXTRA_CLUSTER_NIGHT, cluster)
+            i.putExtra(BarContract.EXTRA_THEME_LOOK, l.spec.look.wire)
+            i.putExtra(BarContract.EXTRA_THEME_ACCENT, l.accent)
+            i.putExtra(BarContract.EXTRA_THEME_STYLE, l.spec.style.wire)
+            i.putExtra(BarContract.EXTRA_THEME_TRANSPARENCY, l.spec.transparency)
+            i.putExtra(BarContract.EXTRA_THEME_BLUR, l.spec.blur)
+            sendBroadcast(i, "com.overdrive.permission.LAUNCHER_RAILS")
+        } catch (_: Throwable) {}
+    }
+
+    // ── top strip ─────────────────────────────────────────────────────────────────────────────────────────────
+
+    private fun renderTopStrip(force: Boolean = false) {
+        if (!barCfg.topBar) {
+            topStrip.visibility = View.GONE
+            topStripSig = ""
+            return
+        }
+        topStrip.visibility = View.VISIBLE
+        val l = look ?: return
+        val s = feed.lastSnapshot
+        val sum = feed.summaryObject()
+        val now = Calendar.getInstance()
+        val hour = now.get(Calendar.HOUR_OF_DAY)
+        val greeting = when (hour) {
+            in 5..11 -> "Bom dia"
+            in 12..17 -> "Boa tarde"
+            in 18..23 -> "Boa noite"
+            else -> "Boa madrugada"
+        }
+        val soc = s?.socPct?.takeIf { !it.isNaN() }?.roundToInt() ?: feed.summarySocPct?.roundToInt()
+        val range = s?.rangeKm?.takeIf { it != VehicleSnapshot.UNKNOWN } ?: feed.summaryRangeKm?.roundToInt()
+        val gear = when {
+            s != null && s.gear != VehicleSnapshot.UNKNOWN -> when (s.gear) {
+                VehicleSnapshot.GEAR_P -> "P"; VehicleSnapshot.GEAR_R -> "R"; VehicleSnapshot.GEAR_N -> "N"
+                VehicleSnapshot.GEAR_D -> "D"; VehicleSnapshot.GEAR_S -> "S"; VehicleSnapshot.GEAR_M -> "M"; else -> "--"
+            }
+            else -> feed.summaryGear ?: "--"
+        }
+        val outside = feed.envTempC ?: s?.outsideTempC?.takeIf { !it.isNaN() } ?: feed.weatherTemperature()
+        val pmIn = feed.airPmIn; val pmOut = feed.airPmOut
+        val place = feed.envPlace ?: locationLabel.takeIf { it != "--" }
+        val clear = cfg.theme == ThemeChoice.CLEAR
+        val miles = cfg.distanceUnit == "mi"
+        val distUnit = if (miles) "mi" else "km"
+        fun dist(km: Int): Int = if (miles) (km * 0.621371f).roundToInt() else km
+        fun speed(kmh: Int): Int = if (miles) (kmh * 0.621371f).roundToInt() else kmh
+        val chargingTarget = feed.summaryChargingTarget
+        val eta = feed.summaryChargeEtaMin
+        val nextText = when (mode) {
+            DriveMode.CHARGING -> buildString {
+                append("Carregando")
+                if (chargingTarget != null) append(" para $chargingTarget%")
+                if (eta != null) append(" · $eta min")
+            }
+            DriveMode.DRIVE -> buildString {
+                if (s != null && s.accActive == VehicleSnapshot.YES && s.accSetKmh != VehicleSnapshot.UNKNOWN) {
+                    append("ACC ${speed(s.accSetKmh)} ${if (miles) "mph" else "km/h"}")
+                } else append("Em direção")
+                if (place != null) append(" · $place")
+            }
+            DriveMode.PARK -> if (place != null) "Estacionado em $place" else "Estacionado"
+        }
+        val sig = listOf(
+            greeting, now.get(Calendar.DAY_OF_MONTH), now.get(Calendar.HOUR_OF_DAY), now.get(Calendar.MINUTE),
+            soc, range, gear, outside, pmIn, pmOut, place, nextText, mode, editMode,
+            cfg.clock24, barCfg.stripHidden, isLightText(l), barCfg.topBar, s?.sentryArmed, s?.climateOn,
+            feed.weatherTemperature(), feed.airQuality(), locationLabel, clear, cfg.distanceUnit, homeStatus.toString()
+        ).joinToString("|")
+        if (!force && sig == topStripSig) return
+        topStripSig = sig
+        topStrip.removeAllViews()
+
+        // greeting block (Clear's header has no greeting)
+        if (!clear && (barCfg.stripHidden and (1 shl 3)) == 0) {
+            val greetCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            val hi = contextTextView(greeting, 21f, l.text, bold = true)
+            greetCol.addView(hi)
+            val date = String.format(Locale.getDefault(), "%ta %td %tb", now, now, now) + (place?.let { " · $it" } ?: "")
+            greetCol.addView(contextTextView(date, 11f, l.textMuted).apply { setPadding(0, dp(2), 0, 0) })
+            topStrip.addView(greetCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        } else {
+            topStrip.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        }
+
+        // quick action: edit
+        if (!editMode) {
+            val edit = contextTextView("\u270E Editar", 11f, l.text, bold = true)
+            edit.pillButton(LookResolver.chipFill(l, .9f), l.text, 14f, 10, 5, 11f, true,
+                LookResolver.withAlpha(l.text, .10f))
+            edit.setOnClickListener { enterEditMode() }
+            topStrip.addView(edit, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = dp(6)
+            })
+        }
+        fun chip(text: String, onClick: (() -> Unit)? = null): TextView {
+            val c = contextTextView(text, 11f, l.text, bold = true)
+            c.pillButton(LookResolver.chipFill(l, .82f), l.text, 14f, 10, 5, 11f, true,
+                LookResolver.withAlpha(l.text, .08f))
+            if (onClick != null) c.setOnClickListener { onClick() }
+            topStrip.addView(c, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = dp(6)
+            })
+            return c
+        }
+        // mode chip
+        val modeColors = mapOf(DriveMode.PARK to 0xFF45D483.toInt(), DriveMode.DRIVE to 0xFF4FA8FF.toInt(), DriveMode.CHARGING to 0xFF5DDBB6.toInt())
+        chip("\u25CF ${mode.label}", { showCustomise("layouts") }).setTextColor(modeColors[mode] ?: l.accent)
+
+        for (hi in 0 until homeStatus.size()) {
+            val kind = homeStatus.kind(hi)
+            val tone = homeStatus.tone(hi)
+            val color: Int = when (tone) {
+                HomeStatus.TONE_LIVE -> 0xFF45D483.toInt()
+                HomeStatus.TONE_ARMED -> 0xFFF5B84A.toInt()
+                HomeStatus.TONE_FAULT -> l.danger
+                HomeStatus.TONE_SAVED -> 0xFF58B9FF.toInt()
+                else -> l.textMuted
+            }
+            val target = homeStatus.target(hi) ?: when (kind) {
+                HomeStatus.KIND_REC, HomeStatus.KIND_CLIP -> "recordings"
+                HomeStatus.KIND_MIC -> "remote_communication"
+                HomeStatus.KIND_TRIP -> "trips"
+                else -> "dashboard"
+            }
+            chip("\u25CF ${homeStatus.label(hi)}", { launchOverDrivePage(target) }).setTextColor(color)
+        }
+
+        if ((barCfg.stripHidden and (1 shl 2)) == 0) chip("Gear $gear") { launchOverDrivePage("vehicle") }
+        if ((barCfg.stripHidden and (1 shl 0)) == 0) {
+            val batText = buildString {
+                if (s != null && s.chargeState == VehicleSnapshot.CHARGE_CHARGING) append("\u26A1 ")
+                if (soc != null) append("$soc%") else append("--%")
+                if (range != null && range > 0) append(" · ${dist(range)} $distUnit")
+            }
+            chip(batText) { launchOverDrivePage("dashboard") }
+        }
+        if ((barCfg.stripHidden and (1 shl 5)) == 0 && outside != null) chip(String.format(Locale.US, "%.0f°", outside))
+        if ((barCfg.stripHidden and (1 shl 6)) == 0 && (pmIn != null || pmOut != null)) {
+            val t = if (pmIn != null && pmOut != null) "PM2.5 $pmIn · $pmOut" else "PM2.5 ${pmIn ?: pmOut}"
+            chip(t)
+        }
+        if ((barCfg.stripHidden and (1 shl 4)) == 0) {
+            chip(if (nextText.length > 34) nextText.take(33) + "…" else nextText) { showCustomise("strip") }
+        }
+        // sentry chip
+        if (!clear) {
+            val armed = s?.sentryArmed == VehicleSnapshot.YES
+            chip(if (armed) "\u25C8 Sentry ON" else "\u25C8 Sentry") { launchOverDrivePage("sentry") }
+        }
+
+        // connections (Clear's header has none)
+        if (!clear && (barCfg.stripHidden and (1 shl 1)) == 0) {
+            val conn = connectionSummary()
+            chip(conn) { showConnectionsDialog() }
+        }
+
+        // clock
+        val clockCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.END
+            setPadding(dp(8), 0, 0, 0)
+            setOnClickListener { showCustomise("units") }
+        }
+        val is24 = is24h()
+        val hour12 = if (is24) now.get(Calendar.HOUR_OF_DAY) else ((now.get(Calendar.HOUR_OF_DAY) + 11) % 12 + 1)
+        val minute = String.format(Locale.US, "%02d", now.get(Calendar.MINUTE))
+        val timeText = if (is24) String.format(Locale.US, "%02d:%s", hour12, minute)
+        else String.format(Locale.US, "%d:%s %s", hour12, minute, if (now.get(Calendar.AM_PM) == Calendar.PM) "PM" else "AM")
+        val clock = contextTextView(timeText, 24f, l.text, bold = true)
+        clock.gravity = Gravity.END
+        clockCol.addView(clock)
+        clockCol.addView(contextTextView(String.format(Locale.getDefault(), "%ta, %td %tb", now, now, now).uppercase(Locale.getDefault()), 9.5f, l.textMuted).apply {
+            letterSpacing = 0.1f
+            gravity = Gravity.END
+        })
+        topStrip.addView(clockCol, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+    }
+
+    private fun isLightText(l: ResolvedLook) = l.isLight
+
+    private fun contextTextView(text: String, sizeSp: Float, color: Int, bold: Boolean = false): TextView =
+        TextView(this).apply {
+            this.text = text
+            setTextColor(color)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
+            if (bold) typeface = Typeface.create("sans-serif", Typeface.BOLD)
+            includeFontPadding = false
+        }
+
+    private fun connectionSummary(): String {
+        val parts = ArrayList<String>()
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+            if (caps != null) {
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) parts.add("4G")
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) parts.add("Wi-Fi")
+            }
+        } catch (_: Throwable) {}
+        try {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            if (wm.isWifiEnabled && parts.none { it == "Wi-Fi" }) parts.add("Wi-Fi")
+        } catch (_: Throwable) {}
+        try {
+            val bt = BluetoothAdapter.getDefaultAdapter()
+            if (bt != null && bt.isEnabled) parts.add("BT")
+        } catch (_: Throwable) {}
+        return if (parts.isEmpty()) "Sem conexão" else parts.joinToString(" ")
+    }
+
+    private fun showConnectionsDialog() {
+        val l = look ?: return
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(10), dp(18), dp(4)) }
+        var wifiOn = false
+        try { wifiOn = (applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager).isWifiEnabled } catch (_: Throwable) {}
+        var btOn = false
+        var btName = "Bluetooth"
+        try {
+            BluetoothAdapter.getDefaultAdapter()?.let { btOn = it.isEnabled; btName = it.name ?: "Bluetooth" }
+        } catch (_: Throwable) {}
+        var dataOn = false
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            dataOn = cm.getNetworkCapabilities(cm.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+        } catch (_: Throwable) {}
+        fun line(title: String, sub: String, action: () -> Unit) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(8), 0, dp(8))
+            }
+            val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            col.addView(contextTextView(title, 13f, l.text, bold = true))
+            col.addView(contextTextView(sub, 11f, l.textMuted))
+            row.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            val b = contextTextView("Abrir", 11f, l.accent, bold = true)
+            b.pillButton(l.accentSoft, l.accent, 10f, 12, 6, 11f, true)
+            b.setOnClickListener { action() }
+            row.addView(b)
+            panel.addView(row)
+        }
+        line("Wi-Fi", if (wifiOn) "Ligado" else "Desligado") {
+            try { startActivity(Intent(Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Throwable) {}
+        }
+        line("Bluetooth", if (btOn) "Ligado · $btName" else "Desligado") {
+            try { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Throwable) {}
+        }
+        line("Dados móveis", if (dataOn) "Conectado" else "Sem serviço ou desligado") {
+            try { startActivity(Intent(Settings.ACTION_DATA_ROAMING_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Throwable) {}
+        }
+        AlertDialog.Builder(this).setTitle("Conexões").setView(panel).setPositiveButton("Fechar", null).show()
+    }
+
+    // ── panes & 3D ───────────────────────────────────────────────────────────────────────────────────────────
+
+    private fun createPaneView(p: Placement): HomePaneView {
+        val v = HomePaneView(this)
+        val key = "home-pane-${p.id}"
+        paneViewKeys[v] = key
+        v.fallback.setOnClickListener {
+            val pkg = InstalledApps.defaultPackageFor(this, "maps")
+            if (pkg != null) launchPackage(pkg)
+        }
+        val ctrl = paneController
+        if (ctrl != null) {
+            paneSlots.remove(key)?.let { ctrl.unregister(it) }
+            val slot = ctrl.Slot(key, v.surface)
+            ctrl.register(slot)
+            paneSlots[key] = slot
+        }
+        return v
     }
 
     private fun onPaneState(key: String, state: PaneState?) {
-        if (key.isEmpty()) return
-        val bad = state == null ||
-            state.phase == PanesContract.PHASE_FAILED ||
-            state.phase == PanesContract.PHASE_REFUSED ||
-            state.phase == PanesContract.PHASE_ENDED
-        if (!bad) return
-        if (key == "ocean-map") {
-            wazePaneFailed = true
-            wazePaneView.visibility = View.GONE
-            mapHint.visibility = View.VISIBLE
-            mapBadge.visibility = View.VISIBLE
-        } else if (key == "ocean-proj") {
-            projPaneFailed = true
-            projPaneView.visibility = View.GONE
+        val bad = state == null || state.phase == PanesContract.PHASE_FAILED ||
+            state.phase == PanesContract.PHASE_REFUSED || state.phase == PanesContract.PHASE_ENDED
+        if (key == mapOverlayKey) {
+            runOnUiThread {
+                mapOverlayView?.let { view ->
+                    view.setPaneActive(!bad)
+                    if (bad) {
+                        view.hint.text = "Mapa indisponível neste aparelho"
+                        view.hint.visibility = View.VISIBLE
+                    }
+                }
+            }
+            return
         }
-        updateRightZoneMode()
+        val view = paneViewKeys.entries.firstOrNull { it.value == key }?.key
+        if (view != null) {
+            runOnUiThread {
+                view.setPaneActive(!bad)
+                if (bad) {
+                    view.hint.text = "Não foi possível abrir o painel"
+                    view.hint.visibility = View.VISIBLE
+                }
+            }
+        }
+    }
+
+    private fun syncPanes() {
+        val ctrl = paneController ?: return
+        val l = look ?: return
+        val layout = activeLayout()
+        val projPkg = if (barCfg.projectionPanes && projectionMode != "none") projectionPackage(projectionMode) else null
+        for ((id, v) in grid.childViews()) {
+            if (v !is HomePaneView) continue
+            val p = layout.find(id) ?: continue
+            val key = paneViewKeys[v] ?: continue
+            val slot = paneSlots[key] ?: continue
+            val requested = p.config["app"]?.takeIf { it.isNotBlank() }
+            val pkg = when {
+                requested == null -> projPkg
+                    ?: InstalledApps.defaultPackageFor(this, "waze")
+                    ?: InstalledApps.defaultPackageFor(this, "maps")
+                requested == "com.overdrive.app.map" || requested == "maps" -> InstalledApps.defaultPackageFor(this, "maps")
+                requested == "waze" -> InstalledApps.defaultPackageFor(this, "waze")
+                requested.contains('.') -> requested.takeIf { isPackageInstalled(it) }
+                else -> InstalledApps.defaultPackageFor(this, requested)
+            }
+            if (pkg == null) {
+                ctrl.setSlot(slot, null, l.panel)
+                v.setPaneActive(false)
+                v.hint.text = "Mapa / app em painel"
+                v.hint.visibility = View.VISIBLE
+            } else {
+                val app = PaneApp(pkg, null).apply {
+                    if (projPkg == pkg) flags = PanesContract.APP_PROJECTION_OK
+                }
+                ctrl.setSlot(slot, app, l.panel)
+                v.surface.visibility = View.VISIBLE
+                v.fallback.visibility = View.VISIBLE
+                v.hint.visibility = View.GONE
+            }
+        }
+    }
+
+    private fun showMapOverlay() {
+        if (mapOverlay != null) return
+        clearIdleFade()
+        val l = look ?: return
+        val ctrl = paneController ?: return
+        val pkg = InstalledApps.defaultPackageFor(this, "maps") ?: run {
+            Toast.makeText(this, "Nenhum app de mapas encontrado", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val v = HomePaneView(this)
+        val key = "home-map-overlay"
+        val slot = ctrl.Slot(key, v.surface)
+        ctrl.register(slot)
+        mapOverlayKey = key
+        mapOverlaySlot = slot
+        mapOverlayView = v
+        v.setPalette(l)
+        v.hint.text = "Mapa"
+        v.hint.visibility = View.GONE
+        ctrl.setSlot(slot, PaneApp(pkg, null), l.panel)
+        v.surface.visibility = View.VISIBLE
+        val overlay = FrameLayout(this)
+        overlay.addView(v, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        val close = contextTextView("Fechar mapa", 11.5f, l.text, bold = true)
+        close.pillButton(LookResolver.chipFill(l, 0.92f), l.text, 14f, 12, 6, 11.5f, true, LookResolver.withAlpha(l.text, 0.12f))
+        close.setOnClickListener { closeMapOverlay() }
+        overlay.addView(close, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply {
+            rightMargin = dp(14); topMargin = dp(12)
+        })
+        mapOverlay = overlay
+        homeArea.addView(overlay, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+    }
+
+    private fun closeMapOverlay() {
+        mapOverlay?.let { homeArea.removeView(it) }
+        mapOverlay = null
+        mapOverlayView = null
+        mapOverlayKey = null
+        val slot = mapOverlaySlot
+        mapOverlaySlot = null
+        if (slot != null) paneController?.unregister(slot)
+        if (look != null) scheduleIdleFade()
     }
 
     private fun projectionPackage(kind: String): String? {
@@ -1119,163 +1189,1043 @@ class OceanLauncherActivity : Activity() {
     }
 
     private fun isPackageInstalled(pkg: String): Boolean = try {
-        packageManager.getPackageInfo(pkg, 0)
-        true
-    } catch (t: Throwable) {
-        false
-    }
-
-    private fun updateRightZoneMode() {
-        if (!::rightContent.isInitialized) return
-        val ctrl = paneController ?: return
-        val p = palette
-        if (projectionMode != "none" && !projPaneFailed) {
-            val pkg = projectionPackage(projectionMode)
-            if (pkg != null) {
-                rightContent.visibility = View.GONE
-                projPaneView.visibility = View.VISIBLE
-                wazeSlot?.let { ctrl.setSlot(it, null, p.panel) }
-                val app = PaneApp(pkg, null).apply { flags = PanesContract.APP_PROJECTION_OK }
-                projSlot?.let { ctrl.setSlot(it, app, p.panel) }
-                return
-            }
-        }
-        rightContent.visibility = View.VISIBLE
-        projPaneView.visibility = View.GONE
-        projSlot?.let { ctrl.setSlot(it, null, p.panel) }
-        if (projectionMode == "none") projPaneFailed = false
-        if (wazeAvailable && !wazePaneFailed) {
-            wazeSlot?.let { ctrl.setSlot(it, PaneApp("com.waze", null), p.panel) }
-            mapHint.visibility = View.GONE
-            mapBadge.visibility = View.GONE
-        } else {
-            wazeSlot?.let { ctrl.setSlot(it, null, p.panel) }
-            wazePaneView.visibility = View.GONE
-            mapHint.visibility = View.VISIBLE
-            mapBadge.visibility = View.VISIBLE
-        }
-    }
+        packageManager.getPackageInfo(pkg, 0); true
+    } catch (_: Throwable) { false }
 
     private fun queryProjectionMode(): String {
+        val res = httpRequest("GET", "/api/launcher/projection")
+        if (res.code !in 200..299) return "none"
         return try {
-            val conn = (URL("http://127.0.0.1:8080/api/launcher/projection").openConnection() as HttpURLConnection).apply {
-                connectTimeout = 1200
-                readTimeout = 1800
-                requestMethod = "GET"
+            val v = JSONObject(res.body).optString("projection", "none")
+            if (v == "carplay" || v == "androidauto") v else "none"
+        } catch (_: Throwable) { "none" }
+    }
+
+    // ── bar host ──────────────────────────────────────────────────────────────────────────────────────────────
+
+    override fun barOpenDrawer() = openDrawer()
+    override fun barOpenClimatePanel() = showClimatePanel()
+    override fun barOpenEditor() = showBarEditor()
+    override fun barModeShortcut() = showCustomise("layouts")
+
+    override fun barNav(action: String) {
+        when (action) {
+            "back" -> onBackPressed()
+            "home" -> {
+                closeAllOverlays()
+                if (editMode) exitEditMode()
+                goHome()
             }
-            try {
-                val code = conn.responseCode
-                if (code !in 200..299) return "none"
-                val body = conn.inputStream.bufferedReader().use { it.readText() }
-                val v = JSONObject(body).optString("projection", "none")
-                if (v == "carplay" || v == "androidauto") v else "none"
-            } finally {
-                conn.disconnect()
-            }
-        } catch (t: Throwable) {
-            "none"
+            "apps", "drawer" -> openDrawer()
+            "recents", "split" -> runShellKey(187)
+            "screenoff", "screen_off" -> runShellKey(26)
+            "rotate" -> rails.command(VehicleCommand.of(VehicleCommand.ROTATE_SCREEN), null)
+            "settings" -> openCarSettings()
+            else -> {}
         }
     }
 
-    private fun pollTelemetry() {
+    private fun runShellKey(keyCode: Int) {
+        try { Runtime.getRuntime().exec(arrayOf("sh", "-c", "input keyevent $keyCode")).waitFor() } catch (_: Throwable) {}
+    }
+
+    override fun barLaunchDock(entry: String) {
+        val canonical = normalizeDockEntry(entry)
+        when {
+            canonical == "drawer" -> openDrawer()
+            canonical == "od" -> openOverDriveApp()
+            canonical.startsWith("mode:") -> showCustomise("layouts")
+            canonical.startsWith("sc:") -> openCameraShortcut(canonical.removePrefix("sc:"))
+            canonical == "role:maps" && barCfg.mapsOverHome && mode == DriveMode.PARK -> showMapOverlay()
+            else -> {
+                val pkg = when {
+                    canonical.startsWith("app:") -> canonical.removePrefix("app:")
+                    else -> dockRole(canonical)?.let { InstalledApps.defaultPackageFor(this, it) }
+                }
+                if (pkg != null) launchPackage(pkg) else Toast.makeText(this, "App não encontrado", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun openCameraShortcut(kind: String) {
+        val pkg = listOf("com.byd.avc", "com.byd.camera", "com.byd.avm", "com.android.camera2").firstOrNull { isPackageInstalled(it) }
+        if (pkg != null) launchPackage(pkg)
+        else Toast.makeText(this, "Câmera não encontrada", Toast.LENGTH_SHORT).show()
+    }
+
+    override fun barClimate(action: String) {
+        val s = feed.lastSnapshot
+        fun tempZone(driver: Boolean): Int = when {
+            barCfg.zones == "single" -> 0
+            barCfg.zones == "dual" -> if (driver) 1 else 2
+            s != null && s.climateZones == 2 -> if (driver) 1 else 2
+            else -> 0
+        }
+        fun send(cmd: VehicleCommand) { try { rails.command(cmd, null) } catch (_: Throwable) {} }
+        when (action) {
+            "temp_driver_up" -> send(VehicleCommand(VehicleCommand.CLIMATE_STEP_TEMP).also { it.intArg = tempZone(true); it.floatArg = 0.5f })
+            "temp_driver_down" -> send(VehicleCommand(VehicleCommand.CLIMATE_STEP_TEMP).also { it.intArg = tempZone(true); it.floatArg = -0.5f })
+            "temp_pass_up" -> send(VehicleCommand(VehicleCommand.CLIMATE_STEP_TEMP).also { it.intArg = tempZone(false); it.floatArg = 0.5f })
+            "temp_pass_down" -> send(VehicleCommand(VehicleCommand.CLIMATE_STEP_TEMP).also { it.intArg = tempZone(false); it.floatArg = -0.5f })
+            "fan_cycle" -> {
+                if (s == null || s.climateOn != VehicleSnapshot.YES) send(VehicleCommand.climateOn(Float.NaN))
+                else {
+                    val cur = if (s.fanLevel == VehicleSnapshot.UNKNOWN) 0 else s.fanLevel
+                    val next = if (cur >= 7 || cur <= 0) 1 else cur + 1
+                    send(VehicleCommand(VehicleCommand.CLIMATE_SET_FAN).also { it.intArg = next })
+                }
+            }
+            "seat_cycle" -> {
+                val vent = barCfg.seatKeys == "ventilation" || barCfg.seatKeys == "vent"
+                val cur = if (vent) (s?.seatVent?.getOrNull(0) ?: 0) else (s?.seatHeat?.getOrNull(0) ?: 0)
+                val next = (cur + 1) % 3
+                send(VehicleCommand.seat(if (vent) VehicleCommand.SEAT_SET_VENT else VehicleCommand.SEAT_SET_HEAT, 0, next))
+            }
+            "defrost_front" -> {
+                val on = s?.defrostFront == VehicleSnapshot.YES
+                send(VehicleCommand(VehicleCommand.CLIMATE_SET_DEFROST).also { it.intArg = 0; it.intArg2 = if (on) 0 else 1 })
+            }
+            "defrost_rear" -> {
+                val on = s?.defrostRear == VehicleSnapshot.YES
+                send(VehicleCommand(VehicleCommand.CLIMATE_SET_DEFROST).also { it.intArg = 1; it.intArg2 = if (on) 0 else 1 })
+            }
+            "recirc" -> {
+                val on = s?.recirc == VehicleSnapshot.YES
+                send(VehicleCommand.climateSwitch(VehicleCommand.CLIMATE_SET_RECIRC, !on))
+            }
+        }
+    }
+
+    // ── app drawer / overlays ────────────────────────────────────────────────────────────────────────────────
+
+    private fun openDrawer() {
+        if (drawerOverlay != null) return
+        val l = look ?: return
+        val overlay = AppDrawerOverlay(this, l, apps, prefs, onLaunch = { app ->
+            closeDrawer()
+            launchComponent(app.component)
+        }, onClose = { closeDrawer() }, onOpenInPane = { pkg ->
+            paneAppPkg = pkg
+            val layout = activeLayout()
+            val pane = layout.items.firstOrNull { it.isPane }
+            if (pane == null) {
+                Toast.makeText(this, "Adicione um painel de app à Home primeiro", Toast.LENGTH_SHORT).show()
+            } else {
+                val updated = pane.copy(config = pane.config + ("app" to pkg))
+                commitActiveLayout(layout.replace(updated))
+                Toast.makeText(this, "Painel: ${apps.firstOrNull { it.pkg == pkg }?.label ?: pkg}", Toast.LENGTH_SHORT).show()
+            }
+        })
+        drawerOverlay = overlay
+        root.addView(overlay, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+    }
+
+    private fun closeDrawer() {
+        drawerOverlay?.let { root.removeView(it) }
+        drawerOverlay = null
+        if (look != null) scheduleIdleFade()
+    }
+
+    private fun showClimatePanel() {
+        if (climateOverlay != null) return
+        val l = look ?: return
+        val overlay = ClimatePanelOverlay(this, l, feed.lastSnapshot, { cmd ->
+            try { rails.command(cmd, null) } catch (_: Throwable) {}
+        }, { closeClimatePanel() })
+        climateOverlay = overlay
+        root.addView(overlay, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+    }
+
+    private fun closeClimatePanel() {
+        climateOverlay?.let { root.removeView(it) }
+        climateOverlay = null
+        if (look != null) scheduleIdleFade()
+    }
+
+    private fun showCustomise(initial: String = "theme") {
+        if (customiseOverlay != null) return
+        val l = look ?: return
+        val overlay = CustomiseOverlay(
+            this, l, prefs, layoutStore,
+            resolveLook = { resolveLook() },
+            currentModeProvider = { mode },
+            carInfo = { (feed.carModelName ?: feed.carModelId ?: "Meu carro") to (feed.lastSnapshot?.paintArgb?.takeIf { it != 0 } ?: feed.summaryVehicleColor ?: 0) },
+            summaryProvider = { feed.summaryObject() },
+            onChanged = {
+                cfg = prefs.loadLook(); barCfg = prefs.loadBar(); look = resolveLook(); refreshAll()
+            },
+            onClose = { closeCustomise() },
+            onOpenEdit = { enterEditMode() },
+            onPickPhoto = { slot -> launchPhotoPicker(slot) },
+            onOpenBarEditor = { closeCustomise(); showBarEditor() },
+            onOpenOverDrive = { openOverDriveApp() },
+            initialSection = initial
+        )
+        customiseOverlay = overlay
+        root.addView(overlay, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+    }
+
+    private fun closeCustomise() {
+        customiseOverlay?.let { root.removeView(it) }
+        customiseOverlay = null
+        if (look != null) scheduleIdleFade()
+    }
+
+    private fun showBarEditor() {
+        if (barEditorOverlay != null) return
+        val l = look ?: return
+        val overlay = BarEditorOverlay(this, l, apps, prefs, { entry ->
+            val (d, label) = dockResolver(entry)
+            d to (label ?: entry)
+        }, onChanged = {
+            barCfg = prefs.loadBar(); look = resolveLook(); refreshAll()
+        }, onClose = { closeBarEditor() })
+        barEditorOverlay = overlay
+        root.addView(overlay, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+    }
+
+    private fun closeBarEditor() {
+        barEditorOverlay?.let { root.removeView(it) }
+        barEditorOverlay = null
+        if (look != null) scheduleIdleFade()
+    }
+
+    private fun closeAllOverlays() {
+        closeDrawer(); closeClimatePanel(); closeAddSheet(); closeBarEditor(); closeCustomise(); closeMapOverlay()
+    }
+
+    private fun launchPhotoPicker(slot: DriveMode?) {
+        pendingPhotoMode = slot
+        awaitingPhoto = true
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "image/*"
+        }
         try {
-            val conn = (URL("http://127.0.0.1:8080/api/launcher/vehicle").openConnection() as HttpURLConnection).apply {
-                connectTimeout = 1200
-                readTimeout = 1800
-                requestMethod = "GET"
+            startActivityForResult(intent, PHOTO_REQUEST)
+        } catch (_: Throwable) {
+            try { startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).setType("image/*"), PHOTO_REQUEST) }
+            catch (_: Throwable) {
+                awaitingPhoto = false
+                Toast.makeText(this, "Não foi possível abrir o seletor de fotos", Toast.LENGTH_SHORT).show()
             }
-            val code = conn.responseCode
-            if (code !in 200..299) return
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
-            conn.disconnect()
-            val o = JSONObject(body)
-            var steer = steerNorm
-            var brake = lastBrake
-            var lat = gpsLat
-            var lng = gpsLng
-            var heading = gpsHeading
-            if (o.has("steeringDeg")) {
-                val deg = o.optDouble("steeringDeg", 0.0)
-                steer = (deg / 540.0).toFloat().coerceIn(-1f, 1f)
+        }
+    }
+
+    // ── edit home ─────────────────────────────────────────────────────────────────────────────────────────────
+
+    private fun enterEditMode() {
+        closeAllOverlays()
+        editMode = true
+        editLayoutMode = mode
+        selectedId = null
+        undoStack.clear()
+        editBar.visibility = View.VISIBLE
+        refreshHome()
+        renderTopStrip(force = true)
+    }
+
+    private fun exitEditMode() {
+        editMode = false
+        selectedId = null
+        editBar.visibility = View.GONE
+        refreshAll()
+    }
+
+    private fun updateEditBar() {
+        val l = look ?: return
+        if (editMode) {
+            editBar.visibility = View.VISIBLE
+            editBar.update(l, editLayoutMode, selectedPlacement(), undoStack.isNotEmpty())
+        } else editBar.visibility = View.GONE
+    }
+
+    private fun pushUndo() {
+        undoStack.addLast(layoutStore.doc)
+        while (undoStack.size > 20) undoStack.removeFirst()
+    }
+
+    private fun undoLayout() {
+        val prev = undoStack.removeLastOrNull() ?: return
+        layoutStore.save(prev)
+        selectedId = null
+        refreshHome()
+    }
+
+    private fun commitActiveLayout(newLayout: Layout, pushUndo: Boolean = true) {
+        if (pushUndo) pushUndo()
+        val fam = currentFamily()
+        val doc = layoutStore.doc
+        val fd = doc.family(fam)
+        val target = if (editMode) editLayoutMode else mode
+        val active = fd.active.with(target, newLayout)
+        layoutStore.save(doc.withFamily(fam, fd.copy(active = active, presetId = null)))
+        refreshHome()
+    }
+
+    private fun movePlacement(p: Placement, target: Cells) {
+        val layout = activeLayout()
+        if (!layout.canPlace(target, p.id)) {
+            Toast.makeText(this, "Não há espaço ali. Encolha ou mova outro cartão primeiro.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val updated = p.copy(cells = target)
+        commitActiveLayout(layout.replace(updated))
+        selectedId = updated.id
+        grid.selectPlacement(updated.id)
+    }
+
+    private fun resizeSelected(dw: Int, dh: Int) {
+        val p = selectedPlacement() ?: return
+        val layout = activeLayout()
+        val maxGrowW = 12 - p.cells.col
+        val maxGrowH = 6 - p.cells.row
+        val nw = (p.cells.w + dw).coerceIn(1, maxGrowW)
+        val nh = (p.cells.h + dh).coerceIn(1, maxGrowH)
+        if (nw == p.cells.w && nh == p.cells.h) return
+        val target = Cells(p.cells.col, p.cells.row, nw, nh)
+        if (!layout.canPlace(target, p.id)) {
+            Toast.makeText(this, "Sem espaço para esse tamanho. Diminua ou mova um vizinho primeiro.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val kind = CardCatalog.kind(p.ref)
+        val span = target.span()
+        if (kind != null && !kind.allows(span)) {
+            Toast.makeText(this, "Este cartão não usa esse formato (${span.cols}×${span.rows}).", Toast.LENGTH_SHORT).show()
+            return
+        }
+        commitActiveLayout(layout.replace(p.copy(cells = target)))
+        grid.selectPlacement(p.id)
+    }
+
+    private fun removeSelected() {
+        val p = selectedPlacement() ?: return
+        if (p.isHero || p.isPane) {
+            Toast.makeText(this, "O carro e o painel principal podem ser trocados por outro layout, mas não removidos aqui.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        commitActiveLayout(activeLayout().remove(p.id))
+        selectedId = null
+        grid.selectPlacement(null)
+        updateEditBar()
+    }
+
+    private fun changeSelectedApp() {
+        val p = selectedPlacement() ?: return
+        if (!p.ref.startsWith("app:")) return
+        if (apps.isEmpty()) return
+        val labels = apps.map { it.label }.toTypedArray()
+        AlertDialog.Builder(this).setTitle("Escolher app para o cartão")
+            .setItems(labels) { _, which ->
+                val app = apps.getOrNull(which) ?: return@setItems
+                val newP = p.copy(ref = "app:${app.pkg}")
+                commitActiveLayout(activeLayout().replace(newP))
+            }.setNegativeButton("Cancelar", null).show()
+    }
+
+    private fun showAddSheet() {
+        if (addSheet != null) return
+        val l = look ?: return
+        val sheet = AddWidgetSheet(this, l, apps, customDocLabels, onAdd = { ref, span ->
+            addPlacement(ref, span)
+        }, onClose = { closeAddSheet() })
+        addSheet = sheet
+        root.addView(sheet, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+    }
+
+    private fun closeAddSheet() {
+        addSheet?.let { root.removeView(it) }
+        addSheet = null
+        if (look != null) scheduleIdleFade()
+    }
+
+    private fun addPlacement(ref: String, preferred: com.overdrive.glasskit.GlassSpan) {
+        val layout = activeLayout()
+        if ((ref == "@hero" || ref == "@scene") && layout.items.any { it.isHero }) {
+            Toast.makeText(this, "Este layout já tem o carro. Remova-o ou use outro layout.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (ref.startsWith("@pane:") && layout.items.any { it.isPane }) {
+            Toast.makeText(this, "Este layout já tem um painel de app.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val free = layout.bestFree(preferred.cols, preferred.rows)
+        if (free == null) {
+            Toast.makeText(this, "Não há espaço livre. Mova ou remova um cartão primeiro.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        var max = 0
+        for (p in layout.items) {
+            val n = p.id.removePrefix("p").toIntOrNull() ?: 0
+            if (n > max) max = n
+        }
+        val id = "p" + (max + 1)
+        val placement = Placement(id, ref, free)
+        commitActiveLayout(layout.with(placement))
+        selectedId = id
+        grid.selectPlacement(id)
+        updateEditBar()
+    }
+
+    private fun showCardOptions(initial: Placement) {
+        val l = look ?: return
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(10), dp(18), dp(10))
+        }
+        var current = activeLayout().find(initial.id) ?: initial
+        fun mutate(style: CardStyle) {
+            val newP = current.withStyle(style)
+            val layout = activeLayout()
+            if (layout.find(newP.id) != null) {
+                commitActiveLayout(layout.replace(newP), pushUndo = true)
+                current = activeLayout().find(newP.id) ?: newP
+                selectedId = current.id
+                grid.selectPlacement(current.id)
             }
-            if (o.has("brakePct")) brake = o.optInt("brakePct", 0) > 0
-            if (o.has("lat")) lat = o.optDouble("lat")
-            if (o.has("lng")) lng = o.optDouble("lng")
-            if (o.has("heading")) heading = o.optDouble("heading", 0.0).toFloat()
-            val loc = resolveLocationLabel(lat, lng, heading)
+            fillOptions(panel, current) { mutate(it) }
+        }
+        fillOptions(panel, current) { mutate(it) }
+        AlertDialog.Builder(this).setTitle("Opções do cartão · ${EditBar.widgetName(current.ref)}")
+            .setView(ScrollView(this).apply { addView(panel) })
+            .setPositiveButton("Fechar", null).show()
+    }
+
+    private fun fillOptions(panel: LinearLayout, p: Placement, onChange: (CardStyle) -> Unit) {
+        val l = look ?: return
+        panel.removeAllViews()
+        val kind = CardCatalog.kind(p.ref)
+        val styles = kind?.styles ?: emptySet()
+        val style = p.style()
+        if (styles.isEmpty()) {
+            panel.addView(contextTextView("Este cartão não tem opções de estilo, mas pode ser movido e redimensionado pela barra de edição.", 12f, l.textMuted))
+        }
+        if (CardStyle.Option.GLASS in styles) {
+            panel.addView(SwitchRow(this, "Vidro atrás", "Desligado deixa o cartão direto no papel de parede, com um halo suave", style.glass, l) { on ->
+                onChange(style.copy(glass = on))
+            })
+        }
+        if (CardStyle.Option.WEIGHT in styles) {
+            panel.addView(contextTextView("Peso do relógio", 12.5f, l.text).apply { setPadding(0, dp(8), 0, dp(4)) })
+            val weights = listOf(CardStyle.Weight.LIGHT to "Leve", CardStyle.Weight.REGULAR to "Normal", CardStyle.Weight.BOLD to "Negrito")
+            panel.addView(SegmentedControl(this, weights.map { it.second }, weights.indexOfFirst { it.first == style.weight }.coerceAtLeast(0), l) { i ->
+                onChange(style.copy(weight = weights[i].first))
+            })
+        }
+        if (CardStyle.Option.ALIGN in styles) {
+            panel.addView(contextTextView("Alinhamento", 12.5f, l.text).apply { setPadding(0, dp(8), 0, dp(4)) })
+            val aligns = listOf(CardStyle.Align.LEFT to "Esquerda", CardStyle.Align.CENTRE to "Centro", CardStyle.Align.RIGHT to "Direita")
+            panel.addView(SegmentedControl(this, aligns.map { it.second }, aligns.indexOfFirst { it.first == style.align }.coerceAtLeast(0), l) { i ->
+                onChange(style.copy(align = aligns[i].first))
+            })
+        }
+        if (CardStyle.Option.DATE in styles) {
+            panel.addView(SwitchRow(this, "Data", "Mostrar a data abaixo das horas", style.date, l) { on ->
+                onChange(style.copy(date = on))
+            })
+        }
+        if (CardStyle.Option.AM_PM in styles) {
+            panel.addView(SwitchRow(this, "AM/PM", "Com o relógio de 12 horas", style.amPm, l) { on ->
+                onChange(style.copy(amPm = on))
+            })
+        }
+        if (CardStyle.Option.COLOUR in styles) {
+            panel.addView(contextTextView("Cor das horas", 12.5f, l.text).apply { setPadding(0, dp(8), 0, dp(4)) })
+            val colours = listOf(false to "Tinta", true to "Destaque")
+            panel.addView(SegmentedControl(this, colours.map { it.second }, if (style.accent) 1 else 0, l) { i ->
+                onChange(style.copy(accent = colours[i].first))
+            })
+        }
+        panel.addView(contextTextView("Dica: use os botões − / + e Alt − / Alt + na barra de edição para redimensionar; arraste o cartão para mover.", 11f, l.textMuted).apply {
+            setPadding(0, dp(10), 0, 0)
+        })
+    }
+
+    // ── card actions ──────────────────────────────────────────────────────────────────────────────────────────
+
+    private fun handleCardAction(action: CardAction, done: (CardOutcome) -> Unit) {
+        val type = action.type
+        when (type) {
+            CardAction.OPEN_CORE -> {
+                val ok = launchOverDrivePage(action.text)
+                done(if (ok) CardOutcome.CONFIRMED else CardOutcome.UNSUPPORTED)
+            }
+            CardAction.MEDIA_OPEN -> {
+                val pkg = action.text
+                val ok = if (!pkg.isNullOrBlank()) launchPackage(pkg)
+                else {
+                    val p = InstalledApps.defaultPackageFor(this, "music")
+                    p != null && launchPackage(p)
+                }
+                done(if (ok) CardOutcome.CONFIRMED else CardOutcome.UNSUPPORTED)
+            }
+            CardAction.MEDIA_PLAY_PAUSE -> { MediaNowService.press(this, "toggle"); done(CardOutcome.CONFIRMED) }
+            CardAction.MEDIA_NEXT -> { MediaNowService.press(this, "next"); done(CardOutcome.CONFIRMED) }
+            CardAction.MEDIA_PREV -> { MediaNowService.press(this, "prev"); done(CardOutcome.CONFIRMED) }
+            CardAction.DIAL -> {
+                val num = action.text ?: return done(CardOutcome.UNSUPPORTED)
+                val ok = try {
+                    startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${Uri.encode(num)}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    true
+                } catch (_: Throwable) { false }
+                done(if (ok) CardOutcome.CONFIRMED else CardOutcome.UNSUPPORTED)
+            }
+            CardAction.OPEN_PHONE -> {
+                val pkg = InstalledApps.defaultPackageFor(this, "phone")
+                done(if (pkg != null && launchPackage(pkg)) CardOutcome.CONFIRMED else CardOutcome.UNSUPPORTED)
+            }
+            CardAction.NAVIGATE -> {
+                val q = action.text
+                val ok = if (q.isNullOrBlank()) false else try {
+                    val uri = Uri.parse("geo:0,0?q=${Uri.encode(q)}")
+                    val pkg = InstalledApps.defaultPackageFor(this, "maps")
+                    val intent = if (pkg != null) Intent(Intent.ACTION_VIEW, uri).setPackage(pkg) else Intent(Intent.ACTION_VIEW, uri)
+                    startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    true
+                } catch (_: Throwable) { false }
+                done(if (ok) CardOutcome.CONFIRMED else CardOutcome.UNSUPPORTED)
+            }
+            CardAction.OPEN_NAV -> {
+                val pkg = InstalledApps.defaultPackageFor(this, "maps")
+                done(if (pkg != null && launchPackage(pkg)) CardOutcome.CONFIRMED else CardOutcome.UNSUPPORTED)
+            }
+            CardAction.LAUNCH -> {
+                val pkg = action.text
+                done(if (!pkg.isNullOrBlank() && launchPackage(pkg)) CardOutcome.CONFIRMED else CardOutcome.UNSUPPORTED)
+            }
+            CardAction.GRANT -> {
+                requestPermissions(arrayOf(android.Manifest.permission.READ_CONTACTS, android.Manifest.permission.READ_CALL_LOG, android.Manifest.permission.CALL_PHONE), PHONE_PERMISSION_REQUEST)
+                done(CardOutcome.CONFIRMED)
+            }
+            CardAction.TYRE_UNIT -> {
+                val next = when (cfg.tyreUnit) { "bar" -> "psi"; "psi" -> "kpa"; else -> "bar" }
+                cfg = cfg.copy(tyreUnit = next)
+                prefs.saveLook(cfg)
+                look = resolveLook()
+                refreshAll()
+                done(CardOutcome.CONFIRMED)
+            }
+            CardAction.EDIT_SHORTCUT -> {
+                editShortcutSlot(action.arg)
+                done(CardOutcome.CONFIRMED)
+            }
+            CardAction.RUN_SHORTCUT -> {
+                val id = action.text
+                if (id.isNullOrBlank()) return done(CardOutcome.UNSUPPORTED)
+                httpAction("POST", "/api/automations/test/${urlEnc(id)}", "{}") { code -> done(code) }
+            }
+            CardAction.APPLY_SEAT -> {
+                val id = action.text
+                if (id.isNullOrBlank()) return done(CardOutcome.UNSUPPORTED)
+                httpAction("POST", "/api/positions/apply?id=${urlEnc(id)}", "{}") { code -> done(code) }
+            }
+            CardAction.CHARGE_TARGET -> {
+                val pct = action.arg
+                if (pct !in 50..100) return done(CardOutcome.UNSUPPORTED)
+                httpAction("POST", "/api/vehicle/charge-cap", "{\"percent\":$pct}") { code -> done(code) }
+            }
+            CardAction.BATTERY_WARM -> done(CardOutcome.UNSUPPORTED)
+            CardAction.SENTRY -> {
+                val enable = action.arg == 1
+                httpAction("POST", if (enable) "/api/surveillance/enable" else "/api/surveillance/disable", "{}") { code -> done(code) }
+            }
+            CardAction.LOCK -> sendCommand(VehicleCommand(VehicleCommand.LOCK), done)
+            CardAction.UNLOCK -> sendCommand(VehicleCommand(VehicleCommand.UNLOCK), done)
+            CardAction.TRUNK_OPEN -> sendCommand(VehicleCommand(VehicleCommand.TRUNK_OPEN), done)
+            CardAction.TRUNK_CLOSE -> sendCommand(VehicleCommand(VehicleCommand.TRUNK_CLOSE), done)
+            CardAction.WINDOWS_CLOSE -> sendCommand(VehicleCommand(VehicleCommand.WINDOWS_CLOSE), done)
+            CardAction.WINDOWS_VENT -> sendCommand(VehicleCommand(VehicleCommand.WINDOWS_VENT), done)
+            CardAction.FIND_CAR -> sendCommand(VehicleCommand(VehicleCommand.FIND_CAR), done)
+            CardAction.FLASH_LIGHTS -> sendCommand(VehicleCommand(VehicleCommand.FLASH_LIGHTS), done)
+            CardAction.CLIMATE_POWER -> sendCommand(if (action.arg == 1) VehicleCommand.climateOn(Float.NaN) else VehicleCommand(VehicleCommand.CLIMATE_OFF), done)
+            CardAction.FAN_STEP -> sendCommand(VehicleCommand(VehicleCommand.CLIMATE_STEP_FAN).also { it.intArg = action.arg }, done)
+            CardAction.FAN_SET -> sendCommand(VehicleCommand(VehicleCommand.CLIMATE_SET_FAN).also { it.intArg = action.arg }, done)
+            CardAction.TEMP_STEP -> sendCommand(VehicleCommand(VehicleCommand.CLIMATE_STEP_TEMP).also { it.intArg = action.arg; it.floatArg = action.value }, done)
+            CardAction.SEAT_HEAT -> sendCommand(VehicleCommand.seat(VehicleCommand.SEAT_SET_HEAT, action.arg, action.arg2), done)
+            CardAction.SEAT_VENT -> sendCommand(VehicleCommand.seat(VehicleCommand.SEAT_SET_VENT, action.arg, action.arg2), done)
+            CardAction.STEERING_HEAT -> sendCommand(VehicleCommand.climateSwitch(VehicleCommand.CLIMATE_SET_STEERING_HEAT, action.arg == 1), done)
+            CardAction.DEFROST -> sendCommand(VehicleCommand(VehicleCommand.CLIMATE_SET_DEFROST).also { it.intArg = action.arg; it.intArg2 = action.arg2 }, done)
+            CardAction.RECIRC -> sendCommand(VehicleCommand.climateSwitch(VehicleCommand.CLIMATE_SET_RECIRC, action.arg == 1), done)
+            CardAction.AUTO -> sendCommand(VehicleCommand.climateSwitch(VehicleCommand.CLIMATE_SET_AUTO, action.arg == 1), done)
+            else -> done(CardOutcome.UNSUPPORTED)
+        }
+    }
+
+    private fun sendCommand(cmd: VehicleCommand, done: (CardOutcome) -> Unit) {
+        try {
+            rails.command(cmd, object : RailsClient.CommandCallback {
+                override fun onCommandResult(result: CommandResult) {
+                    val outcome = when (result.phase) {
+                        CommandResult.PHASE_REQUESTED -> CardOutcome.REQUESTED
+                        CommandResult.PHASE_CONFIRMED -> CardOutcome.CONFIRMED
+                        else -> when (result.reasonCode) {
+                            CommandResult.REASON_UNSUPPORTED -> CardOutcome.UNSUPPORTED
+                            CommandResult.REASON_NOT_CONNECTED, CommandResult.REASON_LOST -> CardOutcome.UNAVAILABLE
+                            else -> CardOutcome.REVERTED
+                        }
+                    }
+                    done(outcome)
+                }
+            })
+        } catch (_: Throwable) {
+            done(CardOutcome.UNAVAILABLE)
+        }
+    }
+
+    private fun httpAction(method: String, path: String, body: String, done: (CardOutcome) -> Unit) {
+        io.execute {
+            val res = httpRequest(method, path, body)
+            val rejected = try {
+                val o = JSONObject(res.body)
+                (o.has("success") && !o.optBoolean("success", true)) || o.optBoolean("needsModelAck", false) ||
+                    o.has("error") || o.has("skipped")
+            } catch (_: Throwable) { false }
             runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                steerNorm = steer
-                if (!brake && lastGear != VehicleSnapshot.UNKNOWN) lastBrake = brake
-                gpsLat = lat
-                gpsLng = lng
-                gpsHeading = heading
-                lastLocation = loc
-                locationView.text = loc
-                pushDriveToJs()
+                done(when {
+                    res.code == 404 && !rejected -> CardOutcome.UNSUPPORTED
+                    res.code in 200..299 && !rejected -> CardOutcome.CONFIRMED
+                    else -> CardOutcome.REVERTED
+                })
+            }
+        }
+    }
+
+    private fun urlEnc(s: String): String = try { URLEncoder.encode(s, "UTF-8") } catch (_: Throwable) { s }
+
+    // ── polling ───────────────────────────────────────────────────────────────────────────────────────────────
+
+    private fun startPolling() {
+        stopPolling()
+        summaryFailures = 0
+        val pool = Executors.newScheduledThreadPool(4) { r -> Thread(r, "OceanLauncherNet").apply { isDaemon = true } }
+        scheduler = pool
+        pool.scheduleWithFixedDelay({ pollSummary() }, 0, 2, TimeUnit.SECONDS)
+        pool.scheduleWithFixedDelay({ pollWeather() }, 1, 45, TimeUnit.SECONDS)
+        pool.scheduleWithFixedDelay({ pollCustomDocs() }, 1, 30, TimeUnit.SECONDS)
+        pool.scheduleWithFixedDelay({ pollCustomValues() }, 2, 5, TimeUnit.SECONDS)
+        pool.scheduleWithFixedDelay({ pollProjection() }, 0, 5, TimeUnit.SECONDS)
+        pool.scheduleWithFixedDelay({ pollVehicleExtras() }, 0, 1, TimeUnit.SECONDS)
+        pool.scheduleWithFixedDelay({ pollSharedContent() }, 2, 12, TimeUnit.SECONDS)
+        phoneRefreshFuture = pool.scheduleWithFixedDelay({ refreshPhone() }, 20, 20, TimeUnit.SECONDS)
+        startLivePolling()
+    }
+
+    private fun stopPolling() {
+        stopLivePolling()
+        phoneRefreshFuture?.cancel(false); phoneRefreshFuture = null
+        scheduler?.shutdownNow()
+        scheduler = null
+    }
+
+    private fun startLivePolling() {
+        val pool = scheduler ?: return
+        if (mode != DriveMode.DRIVE) {
+            stopLivePolling()
+            return
+        }
+        if (liveFuture != null && !liveFuture!!.isCancelled) return
+        liveFuture = pool.scheduleWithFixedDelay({
+            val res = httpRequest("GET", "/api/widgets/live?dyn=1&drive=1")
+            if (res.code !in 200..299) return@scheduleWithFixedDelay
+            try {
+                val o = JSONObject(res.body)
+                val bs = o.optJSONObject("blindSpot")
+                val sample = LauncherFeed.LiveSample(
+                    kmh = o.optDouble("speedKmh", Double.NaN).toFloat(),
+                    kw = o.optDouble("packKw", Double.NaN).toFloat(),
+                    accel = o.optDouble("accelPct", Double.NaN).toFloat(),
+                    brake = o.optDouble("brakePct", Double.NaN).toFloat(),
+                    frontRpm = o.optDouble("frontRpm", Double.NaN).toFloat(),
+                    rearRpm = o.optDouble("rearRpm", Double.NaN).toFloat(),
+                    bsLeft = bs?.optInt("left", 0) ?: 0,
+                    bsRight = bs?.optInt("right", 0) ?: 0,
+                    bsAny = bs?.optInt("any", 0) ?: 0,
+                    driveKw = o.optDouble("driveKw", Double.NaN).toFloat()
+                )
+                val at = SystemClock.uptimeMillis()
+                runOnUiThread { if (!isFinishing && !isDestroyed) feed.applyLive(at, sample) }
+            } catch (_: Throwable) {}
+        }, 0, 250, TimeUnit.MILLISECONDS)
+    }
+
+    private fun stopLivePolling() {
+        liveFuture?.cancel(false)
+        liveFuture = null
+    }
+
+    private data class HttpResult(val code: Int, val body: String)
+
+    private fun httpRequest(method: String, path: String, body: String = ""): HttpResult {
+        val conn = try {
+            (URL("http://127.0.0.1:8080$path").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 1500
+                readTimeout = 2200
+                requestMethod = method
             }
         } catch (_: Throwable) {
+            return HttpResult(-1, "")
+        }
+        return try {
+            if (method == "POST") {
+                conn.doOutput = true
+                conn.setRequestProperty("Content-Type", "application/json")
+                val bytes = body.toByteArray(Charsets.UTF_8)
+                conn.setFixedLengthStreamingMode(bytes.size)
+                conn.outputStream.use { it.write(bytes) }
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = try { stream?.bufferedReader()?.use { it.readText() }.orEmpty() } catch (_: Throwable) { "" }
+            HttpResult(code, text)
+        } catch (_: Throwable) {
+            HttpResult(-1, "")
+        } finally {
+            try { conn.disconnect() } catch (_: Throwable) {}
+        }
+    }
+
+    private fun pollSummary() {
+        val known = summaryV
+        val path = "/api/launcher/v1/summary?v=$known"
+        val res = httpRequest("GET", path)
+        if (res.code !in 200..299) {
+            summaryFailures++
+            if (summaryFailures >= 3) {
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        feed.markOffline()
+                        updateBar()
+                        renderTopStrip()
+                    }
+                }
+            }
+            return
+        }
+        summaryFailures = 0
+        val o = try { JSONObject(res.body) } catch (_: Throwable) { return }
+        val unchanged = o.optBoolean("unchanged", false)
+        if (o.has("v")) summaryV = o.optString("v", summaryV)
+        if (unchanged) return
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed) {
+                feed.applySummary(o)
+                updateBar()
+                renderTopStrip()
+            }
+        }
+    }
+
+    private fun pollWeather() {
+        val res = httpRequest("GET", "/api/launcher/weather")
+        if (res.code !in 200..299) return
+        val o = try { JSONObject(res.body) } catch (_: Throwable) { return }
+        runOnUiThread { if (!isFinishing && !isDestroyed) feed.applyWeather(o) }
+    }
+
+    private fun pollCustomDocs() {
+        val res = httpRequest("GET", "/api/widgets/custom")
+        if (res.code !in 200..299) return
+        val text = res.body
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            val docs = try { GlassDocRegistry.parseCustomRoute(text) } catch (_: Throwable) { emptyMap() }
+            if (docs.isEmpty() && customDocLabels.isEmpty()) return@runOnUiThread
+            val labels = HashMap<String, String>()
+            for ((id, d) in docs) labels[id] = d.name.takeIf { it.isNotBlank() } ?: id
+            val changed = labels != customDocLabels || docs.keys != customDocsRegistry.ids()
+            customDocLabels = labels
+            customDocsRegistry.set(docs)
+            if (changed) {
+                grid.forceRebuild()
+                refreshHome()
+            }
+        }
+    }
+
+    private fun pollCustomValues() {
+        if (customDocLabels.isEmpty()) return
+        val res = httpRequest("GET", "/api/widgets/values")
+        if (res.code !in 200..299) return
+        val o = try { JSONObject(res.body) } catch (_: Throwable) { return }
+        val values = o.optJSONObject("values") ?: return
+        val map = HashMap<String, Any?>()
+        val keys = values.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val v = if (values.isNull(k)) null else values.opt(k)
+            map[k] = if (v is Number) v.toDouble() else v
+        }
+        runOnUiThread { if (!isFinishing && !isDestroyed) feed.applySignals(map) }
+    }
+
+    private fun pollProjection() {
+        val next = queryProjectionMode()
+        if (next == projectionMode) return
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            if (next != projectionMode) {
+                projectionMode = next
+                syncPanes()
+            }
+        }
+    }
+
+    private fun pollSharedContent() {
+        sharedPollCount++
+        val positionsRes = httpRequest("GET", "/api/positions")
+        var seatsState: GlassSeatsView.State? = null
+        if (positionsRes.code in 200..299) {
+            try {
+                val o = JSONObject(positionsRes.body)
+                if (!(o.has("success") && !o.optBoolean("success", true))) {
+                    val arr = o.optJSONArray("positions")
+                    if (arr != null) {
+                        val entries = ArrayList<GlassSeatsView.Entry>()
+                        for (i in 0 until arr.length()) {
+                            val p = arr.optJSONObject(i) ?: continue
+                            val id = p.optString("id").takeIf { it.isNotEmpty() && !p.isNull("id") } ?: continue
+                            val name = p.optString("name").trim().ifEmpty { "Posição ${entries.size + 1}" }
+                            entries.add(GlassSeatsView.Entry(id, name))
+                        }
+                        val off = o.has("acc") && !o.optBoolean("acc", true)
+                        val guarded = o.optBoolean("positioningBlocked", false)
+                        val reason = when {
+                            off -> "O carro está desligado"
+                            guarded -> o.optString("movementBlockReason").takeIf { it.isNotBlank() } ?: "Movimento bloqueado"
+                            else -> null
+                        }
+                        seatsState = GlassSeatsView.State(entries, off || guarded, reason, null, null, null)
+                    }
+                }
+            } catch (_: Throwable) {}
+        }
+        val autoRes = httpRequest("GET", "/api/widgets/automations")
+        var autos: Map<String, AutomationRow>? = null
+        if (autoRes.code in 200..299) {
+            try {
+                val o = JSONObject(autoRes.body)
+                if (!(o.has("success") && !o.optBoolean("success", true))) {
+                    val arr = o.optJSONArray("automations")
+                    if (arr != null) {
+                        val map = LinkedHashMap<String, AutomationRow>()
+                        for (i in 0 until arr.length()) {
+                            val a = arr.optJSONObject(i) ?: continue
+                            val id = a.optString("id").takeIf { it.isNotEmpty() } ?: continue
+                            map[id] = AutomationRow(id, a.optString("name", id), a.optString("glyph", "bolt"), a.optString("mode", "automatic"))
+                        }
+                        autos = map
+                    }
+                }
+            } catch (_: Throwable) {}
+        }
+        var slotsRaw: List<JSONObject?>? = null
+        if (sharedPollCount == 1 || sharedPollCount % 3 == 0) {
+            val cfgRes = httpRequest("GET", "/api/settings/unified")
+            if (cfgRes.code in 200..299) {
+                try {
+                    val o = JSONObject(cfgRes.body)
+                    val gw = o.optJSONObject("config")?.optJSONObject("glassWidgets")
+                    if (gw != null && gw.has("shortcuts")) {
+                        val arr = gw.optJSONArray("shortcuts")
+                        slotsRaw = List(3) { i ->
+                            val s = if (arr != null && i < arr.length() && !arr.isNull(i)) arr.optJSONObject(i) else null
+                            if (s == null) null
+                            else JSONObject().put("id", s.optString("id"))
+                                .put("name", s.optString("name"))
+                                .put("glyph", s.optString("glyph", "bolt"))
+                        }
+                    }
+                } catch (_: Throwable) {}
+            }
+        }
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            var slotsChanged = false
+            autos?.let { automations = it; automationsLoaded = true; slotsChanged = true }
+            slotsRaw?.let { shortcutSlotsRaw = it; slotsChanged = true }
+            if (slotsChanged) publishShortcutSlots()
+            seatsState?.let { feed.applySeats(it) }
+        }
+    }
+
+    private fun publishShortcutSlots() {
+        val slots = List(3) { i ->
+            val sc = shortcutSlotsRaw.getOrNull(i)
+            val id = sc?.optString("id")?.takeIf { it.isNotEmpty() }
+            if (sc == null || id == null) {
+                GlassShortcutsView.Slot(null, "", "plus")
+            } else {
+                val a = automations[id]
+                when {
+                    a != null -> GlassShortcutsView.Slot(id, a.name, a.glyph, off = a.mode == "disabled")
+                    automationsLoaded -> GlassShortcutsView.Slot(id, sc.optString("name"), sc.optString("glyph", "bolt"), missing = true)
+                    else -> GlassShortcutsView.Slot(id, sc.optString("name"), sc.optString("glyph", "bolt"))
+                }
+            }
+        }
+        feed.applyShortcuts(slots)
+    }
+
+    private fun editShortcutSlot(slot: Int) {
+        val rows = automations.values.sortedBy { it.name.lowercase(Locale.getDefault()) }
+        if (rows.isEmpty()) {
+            AlertDialog.Builder(this).setTitle("Escolher automação")
+                .setMessage("Nenhuma automação ainda. Crie uma no OverDrive.")
+                .setPositiveButton("Abrir OverDrive") { _, _ -> launchOverDrivePage("automations") }
+                .setNegativeButton("Cancelar", null).show()
+            return
+        }
+        val labels = rows.map { it.name }.plus(listOf("Remover atalho", "Gerenciar automações no OverDrive")).toTypedArray()
+        AlertDialog.Builder(this).setTitle("Atalho ${slot + 1}")
+            .setItems(labels) { _, which ->
+                when {
+                    which < rows.size -> writeShortcutSlot(slot, rows[which])
+                    which == rows.size -> writeShortcutSlot(slot, null)
+                    else -> launchOverDrivePage("automations")
+                }
+            }
+            .setNegativeButton("Cancelar", null).show()
+    }
+
+    private fun writeShortcutSlot(slot: Int, auto: AutomationRow?) {
+        if (slot !in 0..2) return
+        val next = shortcutSlotsRaw.toMutableList()
+        while (next.size < 3) next.add(null)
+        next[slot] = auto?.let { JSONObject().put("id", it.id).put("name", it.name).put("glyph", it.glyph) }
+        val arr = JSONArray()
+        for (x in next) arr.put(x ?: JSONObject.NULL)
+        val body = JSONObject().put("section", "glassWidgets")
+            .put("data", JSONObject().put("shortcuts", arr)).toString()
+        io.execute {
+            val res = httpRequest("POST", "/api/settings/unified", body)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (res.code in 200..299) {
+                    shortcutSlotsRaw = next
+                    publishShortcutSlots()
+                } else {
+                    Toast.makeText(this, "Não foi possível salvar o atalho", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    private fun pollVehicleExtras() {
+        val res = httpRequest("GET", "/api/launcher/vehicle")
+        if (res.code !in 200..299) return
+        val o = try { JSONObject(res.body) } catch (_: Throwable) { return }
+        var steer = steerNorm
+        if (o.has("steeringDeg")) steer = (o.optDouble("steeringDeg", 0.0) / 540.0).toFloat().coerceIn(-1f, 1f)
+        if (o.has("lat")) gpsLat = o.optDouble("lat", Double.NaN)
+        if (o.has("lng")) gpsLng = o.optDouble("lng", Double.NaN)
+        if (o.has("heading")) gpsHeading = o.optDouble("heading", 0.0).toFloat()
+        val label = if (!gpsLat.isNaN() && !gpsLng.isNaN()) resolveLocationLabel(gpsLat, gpsLng, gpsHeading) else null
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            steerNorm = steer
+            for ((_, v) in grid.childViews()) if (v is CarHeroView) v.setSteering(steer)
+            if (label != null && label != locationLabel) {
+                locationLabel = label
+                renderTopStrip()
+            }
         }
     }
 
     private fun cardinal(heading: Float): String {
         val dirs = arrayOf("N", "NE", "L", "SE", "S", "SO", "O", "NO")
         val idx = ((heading + 22.5f) / 45f).toInt() % 8
-        return if (heading.isNaN() || heading < 0f) "--" else dirs[idx]
+        return if (heading.isNaN() || heading < 0f) "--" else dirs[(idx + 8) % 8]
     }
 
     private fun resolveLocationLabel(lat: Double, lng: Double, heading: Float): String {
         if (lat.isNaN() || lng.isNaN()) return "--"
         val card = cardinal(heading)
         val movedFar = gpsCityLat.isNaN() || gpsCityLng.isNaN() ||
-            Math.abs(lat - gpsCityLat) > 0.05 || Math.abs(lng - gpsCityLng) > 0.05
+            abs(lat - gpsCityLat) > 0.05 || abs(lng - gpsCityLng) > 0.05
         var city = gpsCity
         if (city == null || movedFar) {
             city = try {
-                val geocoder = Geocoder(this, Locale.getDefault())
-                val addrs: MutableList<Address>? = geocoder.getFromLocation(lat, lng, 1)
+                val geocoder = android.location.Geocoder(this, Locale.getDefault())
+                @Suppress("DEPRECATION")
+                val addrs: MutableList<android.location.Address>? = geocoder.getFromLocation(lat, lng, 1)
                 val a = addrs?.firstOrNull()
                 a?.locality?.takeIf { it.isNotBlank() }
                     ?: a?.subAdminArea?.takeIf { it.isNotBlank() }
                     ?: a?.adminArea?.takeIf { it.isNotBlank() }
-            } catch (_: Throwable) {
-                null
-            }
+            } catch (_: Throwable) { null }
             gpsCity = city
-            gpsCityLat = lat
-            gpsCityLng = lng
+            gpsCityLat = lat; gpsCityLng = lng
         }
-        return if (city != null) "$card \u00B7 $city" else card
+        return if (city != null) "$card · $city" else card
     }
 
-    private var gpsCity: String? = null
-    private var gpsCityLat: Double = Double.NaN
-    private var gpsCityLng: Double = Double.NaN
+    // ── background feeds ─────────────────────────────────────────────────────────────────────────────────────
 
-    // ---------------------------------------------------------------- Navigation / actions
+    private fun refreshApps() {
+        io.execute {
+            val list = InstalledApps.query(applicationContext)
+            val cardApps = InstalledApps.cardApps(applicationContext, list)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                apps = list
+                appsLoaded = true
+                feed.applyApps(cardApps)
+                bar.invalidateContent()
+                updateBar()
+                syncPanes()
+                if (drawerOverlay != null) { closeDrawer(); openDrawer() }
+            }
+        }
+    }
+
+    private fun refreshPhone() {
+        io.execute {
+            val data = PhoneFeed.read(applicationContext)
+            runOnUiThread { if (!isFinishing && !isDestroyed) { feed.applyPhone(data); updateBar() } }
+        }
+    }
+
+    // ── navigation / actions ──────────────────────────────────────────────────────────────────────────────────
 
     private fun goHome() {
         try {
-            val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             startActivity(i)
+        } catch (_: Throwable) {}
+    }
+
+    private fun openOverDriveApp() {
+        if (!launchOverDrivePage(null)) Toast.makeText(this, "OverDrive não encontrado", Toast.LENGTH_SHORT).show()
+    }
+
+    /** Opens OverDrive's main activity on [page] via its stable navigate_to extra; null opens the home page. */
+    private fun launchOverDrivePage(page: String?): Boolean {
+        if (!isPackageInstalled("com.overdrive.app")) return false
+        val target = when (page) {
+            "climate" -> "vehicle"
+            "battery" -> "dashboard"
+            else -> page
+        }
+        val direct = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_LAUNCHER)
+            setClassName("com.overdrive.app", "com.overdrive.app.ui.MainActivity")
+            if (!target.isNullOrBlank()) putExtra("navigate_to", target)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        }
+        return try {
+            startActivity(direct)
+            true
         } catch (_: Throwable) {
+            if (target.isNullOrBlank()) launchPackage("com.overdrive.app") else false
         }
     }
 
     private fun openCarSettings() {
         val candidates = listOf(
-            "com.byd.carsettings",
-            "com.byd.car.settings",
-            "com.byd.settings",
-            "com.byd.systemsettings",
-            "com.byd.autosettings",
-            "com.byd.vehiclesettings",
-            "com.byd.vehicle.settings"
+            "com.byd.carsettings", "com.byd.car.settings", "com.byd.settings", "com.byd.systemsettings",
+            "com.byd.autosettings", "com.byd.vehiclesettings", "com.byd.vehicle.settings"
         )
-        for (pkg in candidates) {
-            if (launchPackage(pkg)) return
-        }
+        for (pkg in candidates) if (launchPackage(pkg)) return
         try {
             val pm = packageManager
             val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
@@ -1283,20 +2233,12 @@ class OceanLauncherActivity : Activity() {
                 val pkg = ri.activityInfo.packageName.lowercase(Locale.ROOT)
                 val label = ri.loadLabel(pm).toString().lowercase(Locale.getDefault())
                 pkg.startsWith("com.by") && (pkg.contains("setting") || label.contains("config") ||
-                    label.contains("setting") || label.contains("veiculo") || label.contains("ve\u00edculo") ||
-                    label.contains("vehicle"))
+                    label.contains("setting") || label.contains("veículo") || label.contains("veiculo") || label.contains("vehicle"))
             }
-            if (hit != null) {
-                launchComponent(ComponentName(hit.activityInfo.packageName, hit.activityInfo.name))
-                return
-            }
-        } catch (_: Throwable) {
-        }
+            if (hit != null) { launchComponent(ComponentName(hit.activityInfo.packageName, hit.activityInfo.name)); return }
+        } catch (_: Throwable) {}
         if (!launchPackage("com.overdrive.app")) {
-            try {
-                startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            } catch (_: Throwable) {
-            }
+            try { startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Throwable) {}
         }
     }
 
@@ -1306,360 +2248,7 @@ class OceanLauncherActivity : Activity() {
             launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
             startActivity(launch)
             true
-        } catch (t: Throwable) {
-            false
-        }
-    }
-
-    private fun openOverDriveApp() {
-        if (!launchPackage("com.overdrive.app")) {
-            Toast.makeText(this, "OverDrive nao encontrado", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    private fun openMapOrDrawer() {
-        if (projectionMode != "none" && !projPaneFailed) return
-        if (wazeAvailable && !wazePaneFailed) return
-        val candidates = listOf(
-            "com.waze",
-            "com.google.android.apps.maps",
-            "com.byd.naviapp",
-            "com.autonavi.amapauto",
-            "com.baidu.naviauto"
-        )
-        for (pkg in candidates) {
-            if (launchPackage(pkg)) return
-        }
-        try {
-            val maps = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_MAPS)
-            if (packageManager.resolveActivity(maps, 0) != null) {
-                startActivity(maps.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                return
-            }
-        } catch (_: Throwable) {
-        }
-        toggleDrawer()
-    }
-
-    // ---------------------------------------------------------------- Climate commands
-
-    private fun stepTemperature(delta: Float) {
-        val zone = if (lastClimateZones == 2) 1 else 0
-        val c = VehicleCommand(VehicleCommand.CLIMATE_STEP_TEMP)
-        c.intArg = zone
-        c.floatArg = delta
-        try {
-            rails.command(c, null)
-        } catch (_: Throwable) {
-        }
-    }
-
-    private fun stepFan(delta: Int) {
-        val c = VehicleCommand(VehicleCommand.CLIMATE_STEP_FAN)
-        c.intArg = delta
-        try {
-            rails.command(c, null)
-        } catch (_: Throwable) {
-        }
-    }
-
-    private fun toggleRecirc() {
-        try {
-            rails.command(VehicleCommand.climateSwitch(VehicleCommand.CLIMATE_SET_RECIRC, !lastRecircOn), null)
-        } catch (_: Throwable) {
-        }
-    }
-
-    // ---------------------------------------------------------------- Apps / drawer / media / settings
-
-    private fun loadFavorites(): List<ComponentName> {
-        val raw = getSharedPreferences("ocean_launcher", MODE_PRIVATE).getString("favorites", null) ?: return emptyList()
-        return try {
-            val arr = JSONArray(raw)
-            (0 until arr.length()).mapNotNull { ComponentName.unflattenFromString(arr.optString(it)) }
-        } catch (_: Throwable) {
-            emptyList()
-        }
-    }
-
-    private fun saveFavorites(list: List<ComponentName>) {
-        val arr = JSONArray()
-        list.forEach { arr.put(it.flattenToString()) }
-        getSharedPreferences("ocean_launcher", MODE_PRIVATE).edit().putString("favorites", arr.toString()).apply()
-    }
-
-    private fun refreshApps() {
-        val pm = packageManager
-        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val resolved = pm.queryIntentActivities(intent, 0)
-            .filter { it.activityInfo.packageName != packageName }
-            .sortedBy { it.loadLabel(pm).toString().lowercase(Locale.getDefault()) }
-        installedApps = resolved.take(90).map { ri ->
-            val component = ComponentName(ri.activityInfo.packageName, ri.activityInfo.name)
-            AppEntry(ri.loadLabel(pm).toString(), ri.loadIcon(pm), component)
-        }
-        wazeAvailable = isPackageInstalled("com.waze")
-
-        // Favorites.
-        val prefs = getSharedPreferences("ocean_launcher", MODE_PRIVATE)
-        if (!prefs.contains("favorites")) {
-            saveFavorites(installedApps.take(4).map { it.component })
-        }
-        val favApps = loadFavorites().mapNotNull { f -> installedApps.firstOrNull { it.component == f } }
-        for (i in 0 until 4) {
-            val view = favViews[i]
-            val app = favApps.getOrNull(i)
-            if (app == null) {
-                view.visibility = View.INVISIBLE
-                view.setOnClickListener(null)
-            } else {
-                view.visibility = View.VISIBLE
-                view.setImageDrawable(app.icon)
-                view.setColorFilter(null)
-                view.setOnClickListener { launchComponent(app.component) }
-            }
-        }
-
-        // Media selection restore.
-        val savedMedia = prefs.getString("media_app", null)
-        selectedMedia = if (savedMedia.isNullOrEmpty()) null else {
-            val comp = ComponentName.unflattenFromString(savedMedia)
-            installedApps.firstOrNull { it.component == comp }
-        }
-        updateMediaCard()
-
-        // Drawer grid.
-        appsGrid.removeAllViews()
-        appNameViews.clear()
-        val avail = (resources.displayMetrics.widthPixels - dp(102)).coerceAtLeast(dp(360))
-        val cellWidth = avail / appsGrid.columnCount
-        for (app in installedApps) {
-            val cell = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER_HORIZONTAL
-                setPadding(dp(4), dp(8), dp(4), dp(8))
-                setOnClickListener {
-                    toggleDrawer()
-                    launchComponent(app.component)
-                }
-            }
-            val icon = ImageView(this).apply { setImageDrawable(app.icon) }
-            cell.addView(icon, LinearLayout.LayoutParams(dp(48), dp(48)))
-            val name = TextView(this).apply {
-                text = app.label
-                setTextColor(palette.text)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                gravity = Gravity.CENTER_HORIZONTAL
-                maxLines = 1
-                ellipsize = android.text.TextUtils.TruncateAt.END
-                setPadding(0, dp(6), 0, 0)
-            }
-            appNameViews.add(name)
-            cell.addView(name, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ))
-            appsGrid.addView(cell, GridLayout.LayoutParams().apply {
-                width = cellWidth
-                height = LinearLayout.LayoutParams.WRAP_CONTENT
-            })
-        }
-    }
-
-    private fun updateMediaCard() {
-        if (!::mediaTitle.isInitialized) return
-        val p = palette
-        val snap = MediaNowService.latest
-        val app = selectedMedia
-        if (app == null) {
-            mediaTitle.text = "Escolher app de m\u00EDdia"
-            mediaSub.text = "Nenhum app selecionado"
-            mediaArt.setImageResource(R.drawable.ic_apps)
-            mediaArt.setColorFilter(p.textMuted)
-        } else if (snap != null && !snap.title.isNullOrBlank()) {
-            mediaTitle.text = snap.title
-            mediaSub.text = snap.artist ?: app.label
-            if (snap.art != null) {
-                mediaArt.setImageBitmap(snap.art)
-                mediaArt.clearColorFilter()
-            } else {
-                mediaArt.setImageDrawable(app.icon)
-                mediaArt.clearColorFilter()
-            }
-        } else {
-            mediaTitle.text = app.label
-            mediaSub.text = "Toque para abrir"
-            mediaArt.setImageDrawable(app.icon)
-            mediaArt.clearColorFilter()
-        }
-        val playing = snap?.playing == true
-        mediaToggle.setImageResource(if (playing) R.drawable.ic_media_pause else R.drawable.ic_media_play)
-        mediaPrev.alpha = if (snap != null && snap.canPrev) 1f else 0.4f
-        mediaNext.alpha = if (snap != null && snap.canNext) 1f else 0.4f
-    }
-
-    private fun showMediaPicker() {
-        val apps = installedApps
-        if (apps.isEmpty()) return
-        val labels = apps.map { it.label }.toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle("App de m\u00EDdia")
-            .setItems(labels) { _, which ->
-                val app = apps.getOrNull(which) ?: return@setItems
-                selectedMedia = app
-                getSharedPreferences("ocean_launcher", MODE_PRIVATE).edit()
-                    .putString("media_app", app.component.flattenToString()).apply()
-                updateMediaCard()
-            }
-            .setNegativeButton("Cancelar", null)
-            .show()
-    }
-
-    private fun showFavoritesPicker() {
-        val apps = installedApps
-        if (apps.isEmpty()) return
-        val labels = apps.map { it.label }.toTypedArray()
-        val current = loadFavorites()
-        val checked = BooleanArray(apps.size) { i -> current.contains(apps[i].component) }
-        AlertDialog.Builder(this)
-            .setTitle("Apps preferidos (max 4)")
-            .setMultiChoiceItems(labels, checked) { _, which, isChecked -> checked[which] = isChecked }
-            .setPositiveButton("Salvar") { _, _ ->
-                val sel = apps.filterIndexed { i, _ -> checked[i] }.map { it.component }.take(4)
-                saveFavorites(sel)
-                refreshApps()
-            }
-            .setNegativeButton("Cancelar", null)
-            .show()
-    }
-
-    private fun showLauncherSettings() {
-        val p = getSharedPreferences("ocean_launcher", MODE_PRIVATE)
-        val side = if (p.getString("sidebar_side", "left") == "right") "Esquerda" else "Direita"
-        AlertDialog.Builder(this)
-            .setTitle("OceanLauncher")
-            .setItems(arrayOf(
-                "Apps preferidos",
-                "App de m\u00EDdia",
-                "Ajustar ponto cego",
-                "Barra lateral: mover para $side",
-                "Acesso a notifica\u00E7\u00F5es (m\u00EDdia)"
-            )) { _, which ->
-                when (which) {
-                    0 -> showFavoritesPicker()
-                    1 -> showMediaPicker()
-                    2 -> showBlindSpotDialog()
-                    3 -> {
-                        val cur = p.getString("sidebar_side", "left")
-                        p.edit().putString("sidebar_side", if (cur == "right") "left" else "right").apply()
-                        applySidebarSide()
-                    }
-                    4 -> try {
-                        startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    } catch (_: Throwable) {
-                    }
-                }
-            }
-            .setNegativeButton("Fechar", null)
-            .show()
-    }
-
-    private fun showBlindSpotDialog() {
-        val p = palette
-        val panel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(14), dp(20), dp(8))
-        }
-
-        fun label(text: String): TextView = TextView(this).apply {
-            setText(text)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(p.text)
-            setPadding(0, dp(8), 0, dp(2))
-        }
-
-        fun rowOf(options: List<Pair<String, () -> Unit>>): LinearLayout =
-            LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                for ((text, action) in options) {
-                    val b = TextView(this@OceanLauncherActivity).apply {
-                        setText(text)
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                        gravity = Gravity.CENTER
-                        setPadding(dp(9), dp(6), dp(9), dp(6))
-                        background = roundRect(p.chipBg, 10)
-                        setTextColor(p.text)
-                        setOnClickListener { action() }
-                    }
-                    addView(b, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) })
-                }
-            }
-
-        panel.addView(label("C\u00E2meras"))
-        panel.addView(rowOf(listOf(
-            "Ambas" to { httpPostAsync("/api/bs/tweak?cameras=both") },
-            "Lateral" to { httpPostAsync("/api/bs/tweak?cameras=side") },
-            "Traseira" to { httpPostAsync("/api/bs/tweak?cameras=rear") }
-        )))
-
-        panel.addView(label("Rota\u00E7\u00E3o"))
-        panel.addView(rowOf(listOf(
-            "Auto" to { httpPostAsync("/api/bs/tweak?rotation=auto") },
-            "0\u00B0" to { httpPostAsync("/api/bs/tweak?rotation=0") },
-            "90\u00B0" to { httpPostAsync("/api/bs/tweak?rotation=90") },
-            "180\u00B0" to { httpPostAsync("/api/bs/tweak?rotation=180") },
-            "270\u00B0" to { httpPostAsync("/api/bs/tweak?rotation=270") }
-        )))
-
-        panel.addView(label("Posi\u00E7\u00E3o"))
-        panel.addView(rowOf(listOf(
-            "Esq. sup." to { httpPostAsync("/api/bs/geometry/preset/40/tl") },
-            "Dir. sup." to { httpPostAsync("/api/bs/geometry/preset/40/tr") },
-            "Esq. inf." to { httpPostAsync("/api/bs/geometry/preset/40/bl") },
-            "Dir. inf." to { httpPostAsync("/api/bs/geometry/preset/40/br") }
-        )))
-
-        panel.addView(label("Tamanho"))
-        panel.addView(rowOf(listOf(
-            "Menor" to { httpPostAsync("/api/bs/geometry/size/30") },
-            "Padr\u00E3o" to { httpPostAsync("/api/bs/geometry/size/40") },
-            "Maior" to { httpPostAsync("/api/bs/geometry/size/60") },
-            "Cheio" to { httpPostAsync("/api/bs/geometry/size/80") }
-        )))
-
-        panel.addView(label("Descurvatura (remover olho de peixe)"))
-        val seek = SeekBar(this).apply {
-            max = 100
-            progress = 0
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                    if (fromUser) httpPostAsync("/api/bs/live?rectifyStrength=$progress")
-                }
-
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) {
-                    httpPostAsync("/api/bs/tweak?rectifyStrength=${sb?.progress ?: 0}")
-                }
-            })
-        }
-        panel.addView(seek, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ))
-
-        AlertDialog.Builder(this)
-            .setTitle("Ajustar ponto cego")
-            .setView(panel)
-            .setPositiveButton("Conclu\u00EDdo", null)
-            .show()
-    }
-
-    private fun httpPostAsync(path: String) {
-        io.execute { httpPost(path) }
-    }
-
-    private fun toggleDrawer() {
-        drawerOverlay.visibility = if (drawerOverlay.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        } catch (_: Throwable) { false }
     }
 
     private fun launchComponent(target: ComponentName) {
@@ -1669,200 +2258,13 @@ class OceanLauncherActivity : Activity() {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
             }
             startActivity(intent)
-        } catch (t: Throwable) {
-            Toast.makeText(this, "Nao foi possivel abrir: ${target.packageName}", Toast.LENGTH_SHORT).show()
+        } catch (_: Throwable) {
+            Toast.makeText(this, "Não foi possível abrir: ${target.packageName}", Toast.LENGTH_SHORT).show()
         }
     }
 
-    // ---------------------------------------------------------------- Rails / vehicle
-
-    private fun renderRailsState(state: RailsClient.State, reason: Int) {
-        if (state == RailsClient.State.CONNECTED && car3dFailed && !car3dReady) {
-            handler.removeCallbacks(car3dRetry)
-            handler.postDelayed(car3dRetry, 3000L)
-        }
-    }
-
-    private fun updateBlindSpotToggle() {
-        if (!::blindSpotToggle.isInitialized) return
-        val p = palette
-        val on = daemonBlindSpotEnabled
-        blindSpotToggle.text = if (on) "Ponto cego: ATIVO" else "Ponto cego: DESATIVADO"
-        blindSpotToggle.background = roundRect(if (on) p.accent else p.chipBg, 14)
-        blindSpotToggle.setTextColor(if (on) p.accentOn else p.textMuted)
-    }
-
-    private fun renderSnapshot(s: VehicleSnapshot) {
-        val nightNow = when (s.night) {
-            VehicleSnapshot.YES -> true
-            VehicleSnapshot.NO -> false
-            else -> isNight
-        }
-        if (nightNow != isNight) {
-            isNight = nightNow
-            palette = if (isNight) DashPalettes.night else DashPalettes.day
-            applyPalette()
-        }
-
-        lastGear = s.gear
-        lastSpeedKmh = if (s.speedKmh.isNaN()) 0f else s.speedKmh
-        lastBrake = s.brake == VehicleSnapshot.YES
-        updateGearChips()
-        speedView.text = if (s.speedKmh.isNaN()) "--" else s.speedKmh.toInt().toString()
-        batteryView.text = if (s.socPct.isNaN()) "--%" else {
-            val range = if (s.rangeKm == VehicleSnapshot.UNKNOWN) "" else " \u00B7 ${s.rangeKm} km"
-            "${s.socPct.toInt()}%$range"
-        }
-
-        lastLeft = isLampOn(s, VehicleSnapshot.LAMP_TURN_LEFT)
-        lastRight = isLampOn(s, VehicleSnapshot.LAMP_TURN_RIGHT)
-        lastBsdLeft = s.bsdLeft != VehicleSnapshot.UNKNOWN && s.bsdLeft > 0
-        lastBsdRight = s.bsdRight != VehicleSnapshot.UNKNOWN && s.bsdRight > 0
-        lastCharging = s.chargeState == VehicleSnapshot.CHARGE_CHARGING
-
-        val mid = s.modelId?.takeIf { it.isNotBlank() } ?: "dolphin"
-        val hex = if (s.paintArgb != 0) colorHex(s.paintArgb) else "#E8E8EC"
-        if (mid != carModelId || hex != carColorHex) {
-            val modelChanged = mid != carModelId
-            carModelId = mid
-            carColorHex = hex
-            if (webViewReady) {
-                if (modelChanged) {
-                    evalJs("window.setCar(${JSONObject.quote(carModelId)}, ${JSONObject.quote(carColorHex)});")
-                } else {
-                    evalJs("window.setColor(${JSONObject.quote(carColorHex)});")
-                }
-            }
-        }
-
-        lastClimateZones = s.climateZones
-        lastRecircOn = s.recirc == VehicleSnapshot.YES
-        val tempStr = if (s.driverTempC.isNaN()) "--\u00B0C" else String.format(Locale.US, "%.0f\u00B0C", s.driverTempC)
-        lastTempShort = if (s.driverTempC.isNaN()) "--\u00B0" else String.format(Locale.US, "%.0f\u00B0", s.driverTempC)
-        lastFanShort = if (s.fanLevel == VehicleSnapshot.UNKNOWN) "--" else s.fanLevel.toString()
-        val fanLabel = if (s.fanLevel == VehicleSnapshot.UNKNOWN) "Vent --" else "Vent ${s.fanLevel}"
-        lastClimateValue = when (s.climateOn) {
-            VehicleSnapshot.YES -> "$tempStr \u00B7 $fanLabel"
-            VehicleSnapshot.NO -> "Desligado"
-            else -> "--"
-        }
-        val outside = if (s.outsideTempC.isNaN()) "" else String.format(Locale.US, "Ext %.0f\u00B0C \u00B7 ", s.outsideTempC)
-        val cabinStr = if (s.cabinTempC.isNaN()) "Clima do carro" else String.format(Locale.US, "Cabine %.0f\u00B0C", s.cabinTempC)
-        lastClimateSub = "$outside$cabinStr \u00B7 toque para ajustar"
-        updateClimateViews()
-        updateCarIndicators()
-        pushDriveToJs()
-    }
-
-    private fun updateCarIndicators() {
-        if (!::bsBanner.isInitialized) return
-        val p = palette
-        leftArrow.setTextColor(if (lastLeft) p.warn else p.textMuted)
-        rightArrow.setTextColor(if (lastRight) p.warn else p.textMuted)
-        if (lastLeft || lastRight || lastBsdLeft || lastBsdRight) {
-            bsBanner.visibility = View.VISIBLE
-            val onlyLeft = (lastLeft || lastBsdLeft) && !(lastRight || lastBsdRight)
-            val onlyRight = (lastRight || lastBsdRight) && !(lastLeft || lastBsdLeft)
-            val side = when {
-                onlyLeft -> "ESQUERDO"
-                onlyRight -> "DIREITO"
-                else -> "AMBOS"
-            }
-            val alert = (onlyLeft && lastBsdLeft) || (onlyRight && lastBsdRight) ||
-                (!onlyLeft && !onlyRight && (lastBsdLeft || lastBsdRight))
-            bsBanner.text = "PONTO CEGO \u00B7 $side"
-            bsBanner.background = roundRect(if (alert) p.danger else p.warn, 14)
-            bsBanner.setTextColor(if (alert) Color.WHITE else Color.parseColor("#1B1300"))
-        } else {
-            bsBanner.visibility = View.GONE
-        }
-        carStage.setState(lastGear, lastLeft, lastRight, lastBsdLeft, lastBsdRight, lastCharging)
-    }
-
-    private fun isLampOn(s: VehicleSnapshot, bit: Int): Boolean =
-        (s.lampsKnown and bit) != 0 && (s.lamps and bit) != 0
-
-    // ---------------------------------------------------------------- Blind-spot daemon toggle
-
-    private fun refreshBlindSpotStatus() {
-        io.execute {
-            val enabled = queryBlindSpotEnabled()
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                daemonBlindSpotEnabled = enabled
-                updateBlindSpotToggle()
-                updateCarIndicators()
-            }
-        }
-    }
-
-    private fun setBlindSpotEnabled(enable: Boolean) {
-        blindSpotToggle.isEnabled = false
-        blindSpotToggle.text = "Ponto cego: ..."
-        io.execute {
-            val ok = try {
-                val saved = httpPost("/api/bs/tweak?enabled=$enable")
-                val armed = httpPost(if (enable) "/api/bs/enable" else "/api/bs/disable")
-                saved || armed
-            } catch (t: Throwable) {
-                false
-            }
-            val nowEnabled = if (ok) queryBlindSpotEnabled() else daemonBlindSpotEnabled
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                blindSpotToggle.isEnabled = true
-                daemonBlindSpotEnabled = nowEnabled
-                updateBlindSpotToggle()
-                updateCarIndicators()
-                if (!ok) {
-                    Toast.makeText(
-                        this,
-                        "Nao foi possivel falar com o OverDrive (daemon rodando?)",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-            }
-        }
-    }
-
-    private fun queryBlindSpotEnabled(): Boolean {
-        return try {
-            val conn = (URL("http://127.0.0.1:8080/api/bs/status").openConnection() as HttpURLConnection).apply {
-                connectTimeout = 1500
-                readTimeout = 2000
-                requestMethod = "GET"
-            }
-            try {
-                val code = conn.responseCode
-                val body = if (code in 200..299) {
-                    conn.inputStream.bufferedReader().use { it.readText() }
-                } else {
-                    ""
-                }
-                if (code in 200..299) JSONObject(body).optBoolean("enabled", false) else false
-            } finally {
-                conn.disconnect()
-            }
-        } catch (t: Throwable) {
-            false
-        }
-    }
-
-    private fun httpPost(path: String): Boolean {
-        val conn = (URL("http://127.0.0.1:8080$path").openConnection() as HttpURLConnection).apply {
-            connectTimeout = 1500
-            readTimeout = 2500
-            requestMethod = "POST"
-            doOutput = true
-            setRequestProperty("Content-Length", "0")
-        }
-        return try {
-            conn.outputStream.use { }
-            val code = conn.responseCode
-            if (code in 200..299) conn.inputStream?.close()
-            code in 200..299
-        } finally {
-            conn.disconnect()
-        }
+    companion object {
+        private const val PHOTO_REQUEST = 5001
+        private const val PHONE_PERMISSION_REQUEST = 5002
     }
 }

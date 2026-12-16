@@ -40,8 +40,7 @@ class MediaNowService : NotificationListenerService() {
                 val i = Intent(context, MediaNowService::class.java)
                     .setAction(ACTION_PRESS)
                     .putExtra(EXTRA_WHAT, what)
-                if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(i)
-                else context.startService(i)
+                context.startService(i)
             } catch (_: Throwable) {
             }
         }
@@ -53,7 +52,16 @@ class MediaNowService : NotificationListenerService() {
         val art: Bitmap?,
         val playing: Boolean,
         val canNext: Boolean,
-        val canPrev: Boolean
+        val canPrev: Boolean,
+        val album: String? = null,
+        val durationMs: Long = -1L,
+        val positionMs: Long = -1L,
+        val positionAtMs: Long = 0L,
+        val speed: Float = 1f,
+        val pkg: String? = null,
+        val mediaId: String? = null,
+        val appName: String? = null,
+        val isBluetooth: Boolean = false
     )
 
     private var controller: MediaController? = null
@@ -142,13 +150,29 @@ class MediaNowService : NotificationListenerService() {
         val playing = s != null && s.state == PlaybackState.STATE_PLAYING
         val canNext = s == null || (s.actions and PlaybackState.ACTION_SKIP_TO_NEXT) != 0L
         val canPrev = s == null || (s.actions and PlaybackState.ACTION_SKIP_TO_PREVIOUS) != 0L
+        val pkg = try { c.packageName } catch (_: Throwable) { null }
+        val appName = try {
+            val pm = packageManager
+            val ai = pm.getApplicationInfo(pkg ?: "", 0)
+            pm.getApplicationLabel(ai).toString()
+        } catch (_: Throwable) { null }
+        val bt = pkg != null && (pkg.contains("bluetooth", true) || appName?.contains("bluetooth", true) == true)
         return MediaSnapshot(
             md?.getString(MediaMetadata.METADATA_KEY_TITLE),
             md?.getString(MediaMetadata.METADATA_KEY_ARTIST),
             art,
             playing,
             canNext,
-            canPrev
+            canPrev,
+            album = md?.getString(MediaMetadata.METADATA_KEY_ALBUM),
+            durationMs = md?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: -1L,
+            positionMs = s?.position ?: -1L,
+            positionAtMs = android.os.SystemClock.uptimeMillis(),
+            speed = s?.playbackSpeed?.takeIf { it > 0f } ?: 1f,
+            pkg = pkg,
+            mediaId = md?.getString(MediaMetadata.METADATA_KEY_MEDIA_ID),
+            appName = appName,
+            isBluetooth = bt
         )
     }
 

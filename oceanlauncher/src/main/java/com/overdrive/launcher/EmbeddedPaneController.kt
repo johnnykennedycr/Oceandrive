@@ -168,6 +168,21 @@ class EmbeddedPaneController(
         io.shutdownNow()
     }
 
+    /** Releases one slot's pane and forgets it, e.g. when the home rebuilds its pane view. */
+    fun unregister(slot: Slot) {
+        if (slots[slot.key] === slot) slots.remove(slot.key)
+        val id = slot.paneId
+        slot.paneId = -1
+        slot.active = false
+        slot.desiredApp = null
+        slot.launchedPkg = null
+        slot.surface = null
+        slot.appliedGeneration = -1
+        slot.appliedControl = null
+        slot.parentReady = false
+        if (id > 0) io.execute { try { panes?.release(id, PanesContract.RELEASE_KEEP_APP) } catch (_: Throwable) {} }
+    }
+
     fun setBackdrop(slot: Slot, color: Int) {
         slot.backdrop = color
         slot.view.setBackgroundColor(color)
