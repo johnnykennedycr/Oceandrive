@@ -2225,17 +2225,19 @@ class OceanLauncherActivity : Activity(), BarHost {
     }
 
     private fun launchPackage(pkg: String): Boolean {
-        if (pkg.isBlank()) return false
-        val launch = try { packageManager.getLaunchIntentForPackage(pkg) } catch (_: Throwable) { null }
-        if (launch != null && LauncherLaunch.startIntent(this, launch)) return true
-        if (!isPackageInstalled(pkg)) return false
-        // Fallback through core: foreground user, display 0 and shell `am start` when our own start is refused.
+        if (pkg.isBlank() || !isPackageInstalled(pkg)) return false
+        // Prefer core's bar start path (same one the system bar dock uses): shell start on display 0,
+        // foreground user, projection tasks pulled back from the cluster and shell am fallback.
+        if ((application as OceanLauncherApp).systemBar.launchPackageViaBar(pkg)) return true
+        if (LauncherLaunch.startPackage(this, pkg)) return true
         return LauncherLaunch.coreLaunch(applicationContext, pkg)
     }
 
     private fun launchComponent(target: ComponentName) {
+        if (!isPackageInstalled(target.packageName)) return
+        if ((application as OceanLauncherApp).systemBar.launchPackageViaBar(target.packageName)) return
         if (LauncherLaunch.startComponent(this, target)) return
-        if (isPackageInstalled(target.packageName) && LauncherLaunch.coreLaunch(applicationContext, target.packageName)) return
+        if (LauncherLaunch.coreLaunch(applicationContext, target.packageName)) return
         Toast.makeText(this, "Não foi possível abrir: ${target.packageName}", Toast.LENGTH_SHORT).show()
     }
 

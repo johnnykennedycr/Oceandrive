@@ -1033,6 +1033,18 @@ class SystemBarController(
         } catch (_: Throwable) {}
     }
 
+    /** Launches pkg through the attached core bar extension (the system bar's own path); false when not attached. */
+    fun launchPackageViaBar(pkg: String): Boolean {
+        val b = bar ?: return false
+        val cb = activeCallback ?: return false
+        return try {
+            b.launch(cb, pkg, nextRequestId())
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     private fun launchCorePage(page: String) {
         val b = bar
         val cb = activeCallback

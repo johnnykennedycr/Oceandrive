@@ -264,12 +264,21 @@
     c.translate(cx, cy);
     c.scale(1, ry / rx);
     var sg = c.createRadialGradient(0, 0, 0, 0, 0, rx);
-    sg.addColorStop(0, 'rgba(0,0,0,0.58)');
-    sg.addColorStop(0.62, 'rgba(0,0,0,0.30)');
+    sg.addColorStop(0, 'rgba(0,0,0,0.66)');
+    sg.addColorStop(0.34, 'rgba(0,0,0,0.42)');
+    sg.addColorStop(0.68, 'rgba(0,0,0,0.18)');
     sg.addColorStop(1, 'rgba(0,0,0,0)');
     c.fillStyle = sg;
     c.beginPath();
     c.arc(0, 0, rx, 0, Math.PI * 2);
+    c.fill();
+    var cg = c.createRadialGradient(0, 0, 0, 0, 0, rx * 0.56);
+    cg.addColorStop(0, 'rgba(0,0,0,0.34)');
+    cg.addColorStop(0.6, 'rgba(0,0,0,0.16)');
+    cg.addColorStop(1, 'rgba(0,0,0,0)');
+    c.fillStyle = cg;
+    c.beginPath();
+    c.arc(0, 0, rx * 0.56, 0, Math.PI * 2);
     c.fill();
     c.restore();
 
@@ -311,22 +320,52 @@
   }
 
   function makeEnvironment(renderer) {
+    // Smooth studio environment: large softboxes and a cool floor bounce give the paint clean, crisp reflections.
     var cv = document.createElement('canvas');
-    cv.width = 512; cv.height = 256;
+    cv.width = 1024; cv.height = 512;
     var ctx = cv.getContext('2d');
-    var g = ctx.createLinearGradient(0, 0, 0, 256);
-    g.addColorStop(0, '#b8c8d8');
-    g.addColorStop(0.42, '#8d9eae');
-    g.addColorStop(0.52, '#58616a');
-    g.addColorStop(1, '#181b1f');
+    var g = ctx.createLinearGradient(0, 0, 0, 512);
+    g.addColorStop(0, '#dbe6f2');
+    g.addColorStop(0.34, '#a9bbcc');
+    g.addColorStop(0.50, '#6d7a86');
+    g.addColorStop(0.53, '#2c343c');
+    g.addColorStop(1, '#0e1216');
     ctx.fillStyle = g;
-    ctx.fillRect(0, 0, 512, 256);
-    // Softbox light strips for clean paint reflections.
-    ctx.fillStyle = 'rgba(255,255,255,0.95)';
-    ctx.fillRect(60, 32, 130, 26);
-    ctx.fillRect(300, 46, 150, 20);
-    ctx.fillStyle = 'rgba(255,255,255,0.55)';
-    ctx.fillRect(190, 78, 90, 12);
+    ctx.fillRect(0, 0, 1024, 512);
+
+    // Cool horizon bounce and a soft warm floor sheen.
+    var floor = ctx.createRadialGradient(512, 430, 10, 512, 430, 520);
+    floor.addColorStop(0, 'rgba(255,238,214,0.14)');
+    floor.addColorStop(0.55, 'rgba(140,170,205,0.07)');
+    floor.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = floor;
+    ctx.fillRect(0, 250, 1024, 262);
+
+    // Softboxes (blurred strips): a long overhead light, two side fills and small kickers.
+    ctx.save();
+    try { ctx.filter = 'blur(14px)'; } catch (e) {}
+    ctx.fillStyle = 'rgba(255,255,255,0.98)';
+    ctx.fillRect(150, 34, 430, 34);
+    ctx.fillStyle = 'rgba(255,252,244,0.86)';
+    ctx.fillRect(640, 52, 260, 26);
+    ctx.fillStyle = 'rgba(220,236,255,0.72)';
+    ctx.fillRect(86, 108, 150, 84);
+    ctx.fillRect(812, 112, 140, 74);
+    ctx.fillStyle = 'rgba(255,244,228,0.60)';
+    ctx.fillRect(360, 118, 210, 16);
+    ctx.fillStyle = 'rgba(255,255,255,0.52)';
+    ctx.fillRect(250, 430, 520, 20);
+    ctx.restore();
+
+    // Warm and cool kickers for paint contour definition.
+    ctx.save();
+    try { ctx.filter = 'blur(10px)'; } catch (e) {}
+    ctx.fillStyle = 'rgba(255,232,204,0.55)';
+    ctx.fillRect(44, 235, 120, 34);
+    ctx.fillStyle = 'rgba(190,218,255,0.48)';
+    ctx.fillRect(866, 238, 120, 34);
+    ctx.restore();
+
     var tex = new THREE.CanvasTexture(cv);
     tex.mapping = THREE.EquirectangularReflectionMapping;
     tex.encoding = THREE.sRGBEncoding;
@@ -518,34 +557,39 @@
         canvas: carCanvas,
         antialias: true,
         alpha: true,
+        precision: 'highp',
+        powerPreference: 'high-performance',
         failIfMajorPerformanceCaveat: false
       });
     } catch (e) {
       notifyFailed('webgl unavailable');
       return false;
     }
-    renderer.setPixelRatio(Math.min(2.0, Math.max(1.5, window.devicePixelRatio || 1)));
+    renderer.setPixelRatio(Math.min(2.0, Math.max(1.75, window.devicePixelRatio || 1)));
     renderer.setClearColor(0x000000, 0);
     if (renderer.outputEncoding !== undefined) renderer.outputEncoding = THREE.sRGBEncoding;
     if (renderer.toneMapping !== undefined) {
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      renderer.toneMappingExposure = 1.12;
+      renderer.toneMappingExposure = 1.14;
     }
     scene = new THREE.Scene();
     try {
       scene.environment = makeEnvironment(renderer);
     } catch (e) {}
     camera = new THREE.PerspectiveCamera(28, 1, 0.02, 40);
-    scene.add(new THREE.HemisphereLight(0xffffff, 0x1a2228, 0.62));
-    var key = new THREE.DirectionalLight(0xffffff, 1.20);
-    key.position.set(2.4, 3.3, 2.6);
+    scene.add(new THREE.HemisphereLight(0xf2f7ff, 0x1c232a, 0.56));
+    var key = new THREE.DirectionalLight(0xfff5e6, 1.18);
+    key.position.set(2.7, 3.8, 1.6);
     scene.add(key);
-    var fill = new THREE.DirectionalLight(0x9fb4d6, 0.45);
-    fill.position.set(-2.6, 1.8, -1.5);
+    var fill = new THREE.DirectionalLight(0xa9c1e4, 0.50);
+    fill.position.set(-2.8, 2.2, -2.2);
     scene.add(fill);
-    var rear = new THREE.DirectionalLight(0xffffff, 0.55);
-    rear.position.set(-1.2, 2.2, 2.8);
+    var rear = new THREE.DirectionalLight(0xffffff, 0.48);
+    rear.position.set(-1.4, 2.4, 2.8);
     scene.add(rear);
+    var front = new THREE.DirectionalLight(0xfff9ef, 0.34);
+    front.position.set(1.8, 1.7, -3.0);
+    scene.add(front);
 
     carPivot = new THREE.Group();
     carPivot.position.set(0, pivotH, 0);
@@ -571,7 +615,7 @@
         model.position.z -= center.z;
         model.position.y -= box.min.y;
         var maxAniso = renderer.capabilities && renderer.capabilities.getMaxAnisotropy ? renderer.capabilities.getMaxAnisotropy() : 1;
-        var aniso = Math.min(8, maxAniso || 1);
+        var aniso = Math.min(16, maxAniso || 1);
         model.traverse(function (n) {
           if (n.isMesh) {
             n.frustumCulled = false;
@@ -579,9 +623,40 @@
               var mats = Array.isArray(n.material) ? n.material : [n.material];
               for (var mi = 0; mi < mats.length; mi++) {
                 var m = mats[mi];
-                m.envMapIntensity = 1.25;
-                m.needsUpdate = true;
-                var maps = [m.map, m.normalMap, m.roughnessMap, m.metalnessMap];
+                var tuned = m;
+                // Physical clearcoat adds the thin glossy highlight of real car paint over the standard PBR base.
+                if (THREE.MeshPhysicalMaterial && m.isMeshStandardMaterial) {
+                  try {
+                    var pm = new THREE.MeshPhysicalMaterial({
+                      color: m.color ? m.color.clone() : new THREE.Color(0xffffff),
+                      map: m.map || null,
+                      normalMap: m.normalMap || null,
+                      roughnessMap: m.roughnessMap || null,
+                      metalnessMap: m.metalnessMap || null,
+                      aoMap: m.aoMap || null,
+                      emissiveMap: m.emissiveMap || null,
+                      roughness: m.roughness,
+                      metalness: m.metalness,
+                      aoMapIntensity: m.aoMapIntensity,
+                      emissive: m.emissive ? m.emissive.clone() : new THREE.Color(0x000000),
+                      emissiveIntensity: m.emissiveIntensity !== undefined ? m.emissiveIntensity : 1,
+                      transparent: m.transparent,
+                      opacity: m.opacity,
+                      side: m.side,
+                      envMapIntensity: 1.42,
+                      clearcoat: 0.24,
+                      clearcoatRoughness: 0.18,
+                      reflectivity: 0.62
+                    });
+                    if (m.normalScale && pm.normalScale) pm.normalScale.copy(m.normalScale).multiplyScalar(1.05);
+                    pm.needsUpdate = true;
+                    n.material = pm;
+                    tuned = pm;
+                  } catch (e) { tuned = m; }
+                }
+                tuned.envMapIntensity = 1.42;
+                tuned.needsUpdate = true;
+                var maps = [tuned.map, tuned.normalMap, tuned.roughnessMap, tuned.metalnessMap, tuned.aoMap, tuned.emissiveMap];
                 for (var k = 0; k < maps.length; k++) {
                   if (maps[k]) {
                     maps[k].anisotropy = aniso;

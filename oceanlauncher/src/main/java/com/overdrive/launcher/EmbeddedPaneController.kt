@@ -72,6 +72,8 @@ class EmbeddedPaneController(
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
     private val slots = LinkedHashMap<String, Slot>()
+    /** Surfaces that arrived before openSlot stored the pane id (main thread only). */
+    private val pendingSurfaces = HashMap<Int, PaneSurface>()
     @Volatile private var panes: IRailsPanes? = null
     @Volatile private var attached = false
 
@@ -264,9 +266,19 @@ class EmbeddedPaneController(
                 return@execute
             }
             slot.paneId = id
+            main.post { consumePendingSurface(slot, id) }
             try { p.launch(id, app) } catch (_: Throwable) {}
             slot.launchedPkg = app.packageName
             try { p.setShown(id, true) } catch (_: Throwable) {}
+        }
+    }
+
+    private fun consumePendingSurface(slot: Slot, paneId: Int) {
+        if (slot.paneId != paneId) return
+        val s = pendingSurfaces.remove(paneId) ?: return
+        if (slot.surface == null) {
+            slot.surface = s
+            tryApplySurface(slot)
         }
     }
 
@@ -297,13 +309,20 @@ class EmbeddedPaneController(
             ensureSlot(slot)
         }
         if (slot.appliedControl != null) recomputeGeometry(slot)
+        else if (slot.surface != null) tryApplySurface(slot)
     }
 
     private fun slotById(paneId: Int): Slot? = slots.values.firstOrNull { it.paneId == paneId }
 
     private fun handleSurface(s: PaneSurface?) {
         if (s == null) return
-        val slot = slotById(s.paneId) ?: return
+        val slot = slotById(s.paneId)
+        if (slot == null) {
+            // openSlot's binder reply and this one-way callback race: the pane id may not be stored yet.
+            pendingSurfaces[s.paneId] = s
+            if (pendingSurfaces.size > 8) pendingSurfaces.clear()
+            return
+        }
         slot.surface = s
         tryApplySurface(slot)
     }

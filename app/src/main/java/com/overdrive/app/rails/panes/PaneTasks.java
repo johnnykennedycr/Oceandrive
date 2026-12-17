@@ -81,6 +81,7 @@ final class PaneTasks {
     private static volatile Object atm;
     private static volatile Object am;
     private static volatile Object imm;
+    private static volatile Object startService;
     private static volatile Method startAsUser;
     private static volatile Method allRoots;
     private static volatile boolean resolved;
@@ -90,18 +91,21 @@ final class PaneTasks {
         synchronized (PaneTasks.class) {
             if (resolved) return;
             try {
+                com.overdrive.app.shell.HiddenApiBypass.INSTANCE.bypass();
+            } catch (Throwable ignored) {
+            }
+            try {
                 atm = Class.forName("android.app.ActivityTaskManager").getMethod("getService").invoke(null);
             } catch (Throwable ignored) {
                 atm = null;
             }
             try {
                 am = Class.forName("android.app.ActivityManager").getMethod("getService").invoke(null);
-                for (Method m : am.getClass().getMethods()) {
-                    if (m.getName().equals("startActivityAsUser") && m.getParameterTypes().length == 11) startAsUser = m;
-                }
+                resolveStartService(am);
             } catch (Throwable ignored) {
                 am = null;
             }
+            if (startAsUser == null && atm != null) resolveStartService(atm);
             Object svc = atm != null ? atm : am;
             if (svc != null) {
                 for (String name : new String[] {"getAllStackInfos", "getAllRootTaskInfos"}) {
@@ -122,6 +126,27 @@ final class PaneTasks {
                 imm = null;
             }
             resolved = true;
+        }
+    }
+
+    /**
+     * Finds the service's startActivityAsUser: Android 10 takes 11 arguments; Android 11+ adds callingFeatureId
+     * after callingPackage (12 arguments). Missing the newer form left every pane start falling back to spawning am.
+     */
+    private static void resolveStartService(Object svc) {
+        if (svc == null) return;
+        for (Method m : svc.getClass().getMethods()) {
+            if (!m.getName().equals("startActivityAsUser")) continue;
+            Class<?>[] p = m.getParameterTypes();
+            boolean legacy = p.length == 11 && p[1] == String.class && p[2] == Intent.class
+                    && p[9] == Bundle.class && p[10] == int.class;
+            boolean modern = p.length == 12 && p[1] == String.class && p[2] == String.class
+                    && p[3] == Intent.class && p[10] == Bundle.class && p[11] == int.class;
+            if (legacy || modern) {
+                startService = svc;
+                startAsUser = m;
+                return;
+            }
         }
     }
 
@@ -570,9 +595,12 @@ final class PaneTasks {
         o.setLaunchDisplayId(displayId);
         Bundle options = o.toBundle();
         Method m = startAsUser;
-        if (am != null && m != null) {
+        Object svc = startService != null ? startService : am;
+        if (svc != null && m != null) {
             try {
-                Object r = m.invoke(am, null, "com.android.shell", intent, null, null, null, 0, 0, null, options, userId);
+                Object r = m.getParameterTypes().length == 12
+                        ? m.invoke(svc, null, "com.android.shell", null, intent, null, null, null, 0, 0, null, options, userId)
+                        : m.invoke(svc, null, "com.android.shell", intent, null, null, null, 0, 0, null, options, userId);
                 return r instanceof Integer ? (Integer) r : 0;
             } catch (Throwable fallback) {
                 // Shell fallback below.
