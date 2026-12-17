@@ -52,6 +52,7 @@ class CarHeroView(context: Context) : FrameLayout(context) {
     private val tyresRight: TextView
     private val handler = Handler(Looper.getMainLooper())
     private val timeout = Runnable { if (!webReady) failWeb("timeout") }
+    private var lastMode = "park"
     private var lastSpeed = 0f
     private var lastGear = VehicleSnapshot.UNKNOWN
     private var lastSteer = 0f
@@ -165,6 +166,7 @@ class CarHeroView(context: Context) : FrameLayout(context) {
         web.visibility = View.VISIBLE
         fallback.visibility = View.GONE
         pushTheme(forceModel = true)
+        pushMode()
         pushDrive()
     }
 
@@ -198,6 +200,22 @@ class CarHeroView(context: Context) : FrameLayout(context) {
             "window.setCar(${JSONObject.quote(modelId)}, ${JSONObject.quote(colorHex)});"
         } else "window.setColor(${JSONObject.quote(colorHex)});"
         eval(js)
+    }
+
+    private fun pushMode() {
+        if (!webReady) return
+        eval("window.setMode(${JSONObject.quote(lastMode)});")
+    }
+
+    fun setMode(mode: String) {
+        val m = when (mode) {
+            "drive" -> "drive"
+            "charging" -> "charging"
+            else -> "park"
+        }
+        if (m == lastMode) return
+        lastMode = m
+        pushMode()
     }
 
     private fun pushDrive() {

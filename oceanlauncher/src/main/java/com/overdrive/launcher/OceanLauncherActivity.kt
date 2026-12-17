@@ -664,10 +664,16 @@ class OceanLauncherActivity : Activity(), BarHost {
         val summary = feed.summaryObject()
         val model = feed.carModelId ?: s?.modelId
         val paint = s?.paintArgb?.takeIf { it != 0 } ?: feed.summaryVehicleColor ?: 0
+        val heroMode = when (mode) {
+            DriveMode.DRIVE -> "drive"
+            DriveMode.CHARGING -> "charging"
+            else -> "park"
+        }
         for ((_, v) in grid.childViews()) {
             if (v is CarHeroView) {
                 v.prefsTyreUnit = cfg.tyreUnit
                 v.setLook(l, cfg.liveCar)
+                v.setMode(heroMode)
                 v.setVehicle(model, paint, s, summary)
                 v.setSteering(steerNorm)
             } else if (v is HomePaneView) {
@@ -1139,7 +1145,9 @@ class OceanLauncherActivity : Activity(), BarHost {
                 v.hint.visibility = View.VISIBLE
             } else {
                 val app = PaneApp(pkg, null).apply {
-                    if (projPkg == pkg) flags = PanesContract.APP_PROJECTION_OK
+                    if (barCfg.projectionPanes && (projPkg == pkg || com.overdrive.rails.ProjectionApps.isProjection(pkg))) {
+                        flags = PanesContract.APP_PROJECTION_OK
+                    }
                 }
                 ctrl.setSlot(slot, app, l.panel)
                 v.surface.visibility = View.VISIBLE
@@ -2188,8 +2196,7 @@ class OceanLauncherActivity : Activity(), BarHost {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
         }
         return try {
-            startActivity(direct)
-            true
+            LauncherLaunch.startIntent(this, direct)
         } catch (_: Throwable) {
             if (target.isNullOrBlank()) launchPackage("com.overdrive.app") else false
         }
@@ -2218,24 +2225,18 @@ class OceanLauncherActivity : Activity(), BarHost {
     }
 
     private fun launchPackage(pkg: String): Boolean {
-        val launch = packageManager.getLaunchIntentForPackage(pkg) ?: return false
-        return try {
-            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-            startActivity(launch)
-            true
-        } catch (_: Throwable) { false }
+        if (pkg.isBlank()) return false
+        val launch = try { packageManager.getLaunchIntentForPackage(pkg) } catch (_: Throwable) { null }
+        if (launch != null && LauncherLaunch.startIntent(this, launch)) return true
+        if (!isPackageInstalled(pkg)) return false
+        // Fallback through core: foreground user, display 0 and shell `am start` when our own start is refused.
+        return LauncherLaunch.coreLaunch(applicationContext, pkg)
     }
 
     private fun launchComponent(target: ComponentName) {
-        try {
-            val intent = Intent().apply {
-                component = target
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-            }
-            startActivity(intent)
-        } catch (_: Throwable) {
-            Toast.makeText(this, "Não foi possível abrir: ${target.packageName}", Toast.LENGTH_SHORT).show()
-        }
+        if (LauncherLaunch.startComponent(this, target)) return
+        if (isPackageInstalled(target.packageName) && LauncherLaunch.coreLaunch(applicationContext, target.packageName)) return
+        Toast.makeText(this, "Não foi possível abrir: ${target.packageName}", Toast.LENGTH_SHORT).show()
     }
 
     companion object {

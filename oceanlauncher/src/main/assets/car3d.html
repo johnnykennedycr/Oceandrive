@@ -48,11 +48,66 @@
   };
   var GEAR_P = 1, GEAR_R = 2;
 
+  var viewMode = 'park';
   var roadOffset = 0;
   var steer = 0;
   var steerTarget = 0;
   var lastT = 0;
   var looping = false;
+
+  function drawDriveRoad(c, w, h) {
+    // Rear chase view: a road running from the horizon down under the car, lane dashes scroll with speed/gear.
+    var vx = w * 0.5 + steer * w * 0.09;
+    var hz = h * 0.20;
+    var curve = steer * w * 0.14;
+    var leftEdge = vx - w * 0.075;
+    var rightEdge = vx + w * 0.075;
+
+    c.save();
+    c.globalAlpha = theme.transparent ? 0.86 : 1;
+    var g = c.createLinearGradient(0, hz, 0, h);
+    g.addColorStop(0, theme.road);
+    g.addColorStop(1, theme.panelAlt || theme.road);
+    c.fillStyle = g;
+    c.beginPath();
+    c.moveTo(leftEdge, hz);
+    c.lineTo(rightEdge, hz);
+    c.quadraticCurveTo(w * 0.99 + curve, h * 0.70, w * 1.04, h);
+    c.lineTo(-w * 0.04, h);
+    c.quadraticCurveTo(w * 0.01 - curve, h * 0.70, -w * 0.02, hz);
+    c.closePath();
+    c.fill();
+    c.restore();
+
+    c.save();
+    c.strokeStyle = theme.lane;
+    c.globalAlpha = theme.transparent ? 0.70 : 0.90;
+    c.lineWidth = 2;
+    c.beginPath();
+    c.moveTo(leftEdge, hz);
+    c.quadraticCurveTo(-w * 0.01 - curve, h * 0.70, -w * 0.01, h);
+    c.stroke();
+    c.beginPath();
+    c.moveTo(rightEdge, hz);
+    c.quadraticCurveTo(w * 1.01 + curve, h * 0.70, w * 1.01, h);
+    c.stroke();
+
+    // Lane dividers: moving dashes, faster toward the bottom from perspective feel.
+    c.globalAlpha = 0.95;
+    c.lineWidth = Math.max(2, w * 0.0045);
+    c.setLineDash([Math.max(16, w * 0.036), Math.max(14, w * 0.030)]);
+    c.lineDashOffset = -roadOffset;
+    c.beginPath();
+    c.moveTo(vx - w * 0.032, hz);
+    c.quadraticCurveTo(w * 0.22 + curve * 0.5, h * 0.70, w * 0.22, h);
+    c.stroke();
+    c.beginPath();
+    c.moveTo(vx + w * 0.032, hz);
+    c.quadraticCurveTo(w * 0.78 - curve * 0.5, h * 0.70, w * 0.78, h);
+    c.stroke();
+    c.setLineDash([]);
+    c.restore();
+  }
 
   function drawRoad() {
     var dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -67,7 +122,9 @@
     c.setTransform(dpr, 0, 0, dpr, 0, 0);
     c.clearRect(0, 0, w, h);
 
-    if (!theme.transparent) {
+    if (viewMode === 'drive') {
+      drawDriveRoad(c, w, h);
+    } else if (!theme.transparent) {
       var g = c.createLinearGradient(0, 0, 0, h);
       g.addColorStop(0, theme.panel);
       g.addColorStop(1, theme.panelAlt);
@@ -110,7 +167,7 @@
       c.stroke();
 
       c.setLineDash([12, 10]);
-      c.lineDashOffset = roadOffset;
+      c.lineDashOffset = -roadOffset;
       c.lineWidth = 2;
       c.beginPath();
       c.moveTo(vx - w * 0.032, hz);
@@ -332,9 +389,18 @@
     var w = wrap.clientWidth || 320;
     var h = wrap.clientHeight || 420;
     var aspect = Math.max(0.4, w / Math.max(1, h));
-    var dir = new THREE.Vector3(0.42, 0.22, 1.0).normalize();
-    var target = new THREE.Vector3(0, carH * 0.48, 0);
-    var dist = carL * 1.62;
+    var dir, target, dist;
+    if (viewMode === 'drive') {
+      // Rear chase camera: behind the car (+Z), looking forward along the moving road.
+      dir = new THREE.Vector3(0.0, 0.34, 1.0).normalize();
+      target = new THREE.Vector3(0, carH * 0.44, -carL * 0.06);
+      dist = carL * 1.86;
+    } else {
+      // Front three-quarter view: the model's nose faces -Z.
+      dir = new THREE.Vector3(0.56, 0.24, -1.0).normalize();
+      target = new THREE.Vector3(0, carH * 0.47, 0);
+      dist = carL * 1.68;
+    }
     if (aspect < 1.75) dist *= Math.min(1.55, 1.75 / aspect);
     camera.position.copy(target).addScaledVector(dir, dist);
     camera.lookAt(target);
@@ -544,6 +610,16 @@
     });
     return true;
   }
+
+  window.setMode = function (mode) {
+    var next = (mode === 'drive' || mode === 'charging') ? mode : 'park';
+    if (next === viewMode) return;
+    viewMode = next;
+    fitCamera();
+    drawRoad();
+    if (modelLoaded) renderer.render(scene, camera);
+    wake();
+  };
 
   window.setTheme = function (t) {
     if (!t) return;

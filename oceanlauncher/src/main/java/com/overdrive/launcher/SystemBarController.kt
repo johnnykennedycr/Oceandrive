@@ -993,8 +993,7 @@ class SystemBarController(
             val i = Intent(BarContract.ACTION_OPEN)
                 .setComponent(ComponentName(BarContract.LAUNCHER_PACKAGE, BarContract.LAUNCHER_ENTRY))
                 .putExtra(BarContract.EXTRA_OPEN, what)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-            context.startActivity(i)
+            LauncherLaunch.startIntent(context, i)
         } catch (_: Throwable) {}
     }
 
@@ -1030,8 +1029,7 @@ class SystemBarController(
         }
         try {
             val launch = context.packageManager.getLaunchIntentForPackage(pkg) ?: return
-            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-            context.startActivity(launch)
+            LauncherLaunch.startIntent(context, launch)
         } catch (_: Throwable) {}
     }
 
@@ -1048,8 +1046,8 @@ class SystemBarController(
                 .addCategory(Intent.CATEGORY_LAUNCHER)
                 .setClassName("com.overdrive.app", BarContract.CORE_MAIN_ACTIVITY)
                 .putExtra(BarContract.EXTRA_CORE_PAGE, page)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            context.startActivity(i)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            LauncherLaunch.startIntent(context, i)
         } catch (_: Throwable) {}
     }
 

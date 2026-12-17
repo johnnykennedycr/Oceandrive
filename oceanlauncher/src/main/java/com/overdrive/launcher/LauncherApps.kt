@@ -1,6 +1,7 @@
 package com.overdrive.launcher
 
 import android.Manifest
+import android.app.ActivityOptions
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothProfile
 import android.content.ComponentName
@@ -17,6 +18,9 @@ import android.provider.MediaStore
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.toBitmap
 import com.overdrive.glasskit.card.CardApp
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 import com.overdrive.glasskit.card.CardApps
 import com.overdrive.glasskit.card.CardCall
 import com.overdrive.glasskit.card.CardContact
@@ -30,6 +34,68 @@ data class AppEntry(
     val component: ComponentName,
     val pkg: String
 )
+
+/** Launches apps on the head unit, pulling tasks that were left on another display (e.g. the cluster) back to display 0. */
+object LauncherLaunch {
+    fun startIntent(context: Context, intent: Intent): Boolean {
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        return try {
+            val opts = ActivityOptions.makeBasic().setLaunchDisplayId(0).toBundle()
+            context.startActivity(intent, opts)
+            true
+        } catch (_: Throwable) {
+            try {
+                context.startActivity(intent)
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+    }
+
+    fun startPackage(context: Context, pkg: String): Boolean {
+        val launch = try { context.packageManager.getLaunchIntentForPackage(pkg) } catch (_: Throwable) { null } ?: return false
+        return startIntent(context, launch)
+    }
+
+    fun startComponent(context: Context, target: ComponentName): Boolean {
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setComponent(target)
+        return startIntent(context, intent)
+    }
+
+    /**
+     * Asks core to launch [pkg] (same path the system bar uses): foreground user, display 0, shell fallback.
+     * Used only when the launcher's own startActivity/launch intent could not open the app.
+     */
+    fun coreLaunch(context: Context, pkg: String): Boolean {
+        val conn = try {
+            (URL("http://127.0.0.1:8080/api/apps/launch").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 1500
+                readTimeout = 4000
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+            }
+        } catch (_: Throwable) {
+            return false
+        }
+        return try {
+            val bytes = JSONObject().put("package", pkg).toString().toByteArray(Charsets.UTF_8)
+            conn.setFixedLengthStreamingMode(bytes.size)
+            conn.outputStream.use { it.write(bytes) }
+            val code = conn.responseCode
+            val text = try {
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            } catch (_: Throwable) { "" }
+            code in 200..299 && try { JSONObject(text).optBoolean("success", false) } catch (_: Throwable) { false }
+        } catch (_: Throwable) {
+            false
+        } finally {
+            try { conn.disconnect() } catch (_: Throwable) {}
+        }
+    }
+}
 
 object InstalledApps {
     fun query(context: Context): List<AppEntry> {
