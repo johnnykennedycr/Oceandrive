@@ -78,12 +78,25 @@ final class Pane implements PaneLayers.ProbeListener {
     private static final long REFUSED_WAIT_MS = 500L;
     /** panestay: at most this many refused screens a minute come back here; an app that keeps opening there stays. */
     private static final int REFUSED_TAKES = 8;
+    /**
+     * paneedit: refused screens the driver opened (a tap in the pane, or typing with its keyboard up, within
+     * {@link #USER_ACTION_MS}) come back up to this many times a minute: editing in an app (a search, its results, a
+     * place, settings) opens one screen after another, and each one is refused here. Still a cap, never a tug of war.
+     */
+    private static final int REFUSED_USER_TAKES = 40;
+    /** paneedit: a refused screen this soon after a tap in the pane, or its keyboard showing, is the driver's doing. */
+    static final long USER_ACTION_MS = 3_000L;
     private static final long REFUSED_PER_MS = 60_000L;
     /** panefit: an app turning its display is followed this many times a minute at most (never a tug of war). */
     private static final int MAX_TURNS = 4;
     private static final long TURNS_MS = 60_000L;
     /** panefit: a display is read for a turn this long after its last change (a resize and Android's turn after it). */
     private static final long TURN_SETTLE_MS = 500L;
+    /**
+     * panesecure: after a new screen or task shows here, when its windows are read for a secure one: soon, and again
+     * for a player whose secure window comes once its video starts. Only then, never on a timer.
+     */
+    private static final long[] SECURE_LOOKS_MS = {600L, 3_000L, 10_000L};
 
     final int id;
     final String key;
@@ -135,6 +148,15 @@ final class Pane implements PaneLayers.ProbeListener {
     @Nullable private SurfaceControl backdrop;
 
     private PaneLayers.Output output;
+    /** panesecure: what this pane's windows were last read for (package/screen#task), and the looks' generation. */
+    @Nullable private String secureKey;
+    private int secureGen;
+    /** panesecuremirror: the app here shows a secure window (the last look's answer). */
+    private boolean secureSeen;
+    /** panesecuremirror: the app and task ({@link #appKey}) the mirror failed for here: not tried again for them. */
+    @Nullable private String mirrorFailedFor;
+    /** panesecuremirror: draws a secure window's video through a secure display ({@link PaneSecureMirror}). */
+    private final PaneSecureMirror mirror = new PaneSecureMirror();
     /** The output generation the probe will switch to (the current one, or a new size's). */
     @Nullable private PaneLayers.Output next;
     /** Outputs the launcher may still show; released once a newer generation has its first frame. */
@@ -154,6 +176,8 @@ final class Pane implements PaneLayers.ProbeListener {
     /** panenav: until when (uptime ms) the launch waits for Android to let a held-back start through. */
     private long heldUntil;
     private int heldTries;
+    /** A held-back start that waits for the pane to show ({@link #setShown}); null when none. Host thread. */
+    @Nullable private Runnable heldForShown;
     /** panenav: roots moved (or tried) off the display from under the pane's app, by root id, with the time. */
     private final java.util.HashMap<Integer, Long> outTried = new java.util.HashMap<>(4);
     /**
@@ -185,7 +209,13 @@ final class Pane implements PaneLayers.ProbeListener {
     private long refusedWaitUntil;
     /** panestay: refused screens brought back since {@link #refusedSince} (uptime ms), per {@link #REFUSED_PER_MS}. */
     private int refusedTakes;
+    /** paneedit: of those, the ones the driver opened ({@link #REFUSED_USER_TAKES}). */
+    private int refusedUserTakes;
     private long refusedSince;
+    /** paneedit: the last touch sent into this pane (uptime ms; written on a binder thread). */
+    private volatile long touchedAt;
+    /** paneedit: when the watchdog last saw this pane focused with its keyboard up (uptime ms; host thread). */
+    private long imeAt;
 
     boolean shown;
     long hiddenSince = SystemClock.uptimeMillis();
@@ -439,13 +469,126 @@ final class Pane implements PaneLayers.ProbeListener {
     private int newApp() {
         heldUntil = 0L;
         heldTries = 0;
+        heldForShown = null;
         outTried.clear();
         openedUntil = 0L; // paneapps
         openedTakes = 0;
         headUnitBefore.clear();
         backUntil = 0L;
         leftLogged = null; // paneleft
+        forgetSecure(); // panesecure
         return ++launchSeq;
+    }
+
+    /**
+     * panesecure: a new screen or task shows here: its windows are read a few times ({@link #SECURE_LOOKS_MS}) for a
+     * secure one, which Android draws black on this display. The same screen isn't read again. A new app or task
+     * drops the old answer at once; another screen of the same app keeps it until its own look.
+     */
+    private void watchSecure() {
+        String pkg = state.packageName;
+        if (pkg == null || displayId <= 0) return;
+        String k = pkg + "/" + state.className + "#" + taskId;
+        if (k.equals(secureKey)) return;
+        String was = secureKey;
+        secureKey = k;
+        if (was == null || !was.startsWith(pkg + "/") || !was.endsWith("#" + taskId)) {
+            secureSeen = false;
+            mirrorFailedFor = null;
+            mirrorOff("a new app or task here", true);
+            state.flags &= ~PanesContract.STATE_PROTECTED;
+        }
+        int gen = ++secureGen;
+        for (long at : SECURE_LOOKS_MS) handler.postDelayed(() -> lookSecure(gen), at);
+    }
+
+    /** panesecure: one look at the app's windows; the launcher hears only a change. Host thread. */
+    private void lookSecure(int gen) {
+        if (gen != secureGen || vd == null || displayId <= 0 || state.phase != PanesContract.PHASE_RUNNING) return;
+        String pkg = state.packageName;
+        if (pkg == null) return;
+        String hit = PaneWindows.secureOn(PaneWindows.windowsOf(pkg), displayId);
+        if (hit != null && !secureSeen) {
+            secureSeen = true;
+            logger.info("Pane " + key + ": " + hit + " is a secure window (FLAG_SECURE) on display " + displayId
+                    + ", which can't be secure: Android draws it black there");
+        } else if (hit == null && secureSeen) {
+            secureSeen = false;
+            logger.info("Pane " + key + ": " + pkg + " shows no secure window here now");
+        }
+        updateMirror(hit != null ? "a secure window" : "no secure window");
+    }
+
+    /** panesecuremirror: the app and task here, which a failed mirror isn't tried again for. */
+    private String appKey() {
+        return state.packageName + "#" + taskId;
+    }
+
+    /**
+     * panesecuremirror: the mirror on or off for the pane as it is now, and the launcher's cover to match
+     * ({@link PanesContract#STATE_PROTECTED}: a secure window this pane can't show, so it offers full screen). Host
+     * thread.
+     */
+    private void updateMirror(String why) {
+        String pkg = state.packageName;
+        String mode = PaneSecureMirror.modeNow();
+        boolean failedBefore = PaneSecureMirror.refused() || appKey().equals(mirrorFailedFor);
+        boolean want = vd != null && output != null && displayId > 0 && PaneSecureMirror.wanted(mode,
+                Build.VERSION.SDK_INT, secureSeen, state.phase == PanesContract.PHASE_RUNNING, projection, parked, away,
+                probe != null, failedBefore);
+        if (want && mirror.on() && mirror.generation != output.generation) mirrorOff("a new output", true);
+        if (want && !mirror.on()) {
+            String failed = mirror.start(layerName(), displayId, width, height, output, vd, handler);
+            if (failed == null) {
+                logger.info("Pane " + key + ": secure mirror on for " + pkg + " (layer stack " + displayId + ", "
+                        + width + "x" + height + " -> " + output.width + "x" + output.height + "; " + why
+                        + (PaneSecureMirror.MODE_ALWAYS.equals(mode) ? "; " + PaneSecureMirror.PROP + " always" : "") + ")");
+                if (PaneSecureMirror.checkNow(mode)) {
+                    PaneSecureMirror.check(key, displayId, width, height, handler, logger);
+                }
+            } else {
+                mirrorFailedFor = appKey();
+                logger.info("Pane " + key + ": secure mirror failed: " + failed + "; "
+                        + (secureSeen ? "offering full screen" : "the pane draws as before"));
+            }
+        } else if (!want && mirror.on()) {
+            mirrorOff(why, true);
+        }
+        // A probe watching the display holds the mirror back a moment: no cover meanwhile when it can still come.
+        boolean mirrorMayCome = probe != null && !failedBefore && !projection
+                && !PaneSecureMirror.MODE_OFF.equals(mode) && PaneSecureMirror.supported(Build.VERSION.SDK_INT);
+        boolean cover = secureSeen && !mirror.on() && !mirrorMayCome;
+        if (cover != ((state.flags & PanesContract.STATE_PROTECTED) != 0)) {
+            if (cover) {
+                state.flags |= PanesContract.STATE_PROTECTED;
+                logger.info("Pane " + key + ": " + pkg + "'s secure window stays black in the pane; the launcher offers"
+                        + " full screen");
+            } else {
+                state.flags &= ~PanesContract.STATE_PROTECTED;
+            }
+            publish();
+        }
+    }
+
+    /**
+     * panesecuremirror: the mirror goes. {@code restore}: the display renders into its output again; else the caller
+     * gives it a surface of its own next (a probe, a new output, none when parking).
+     */
+    private void mirrorOff(String why, boolean restore) {
+        if (!mirror.on()) return;
+        mirror.stop(vd, restore && vd != null && output != null && !parked && probe == null ? output.surface : null,
+                handler);
+        logger.info("Pane " + key + ": secure mirror off (" + why + ")");
+    }
+
+    /** panesecure: the answer and any pending looks go (a new app, or the app no longer runs here). */
+    private void forgetSecure() {
+        secureKey = null;
+        secureGen++;
+        secureSeen = false;
+        mirrorFailedFor = null;
+        mirrorOff("the app left", true);
+        state.flags &= ~PanesContract.STATE_PROTECTED;
     }
 
     /**
@@ -561,6 +704,15 @@ final class Pane implements PaneLayers.ProbeListener {
                 heldUntil = 0L; // Android ran the held start after all
                 return;
             }
+        }
+        if (!shown) {
+            // Hidden (BYD's camera view over the home, which is what holds the starts back): the app would start out of
+            // sight on a busy head unit (OverDrive Map's cold start under the view, car log 2026-12-16). It waits as
+            // starting and asks again as soon as the pane shows.
+            heldUntil = Long.MAX_VALUE;
+            heldForShown = () -> retryHeldStart(intent, seq);
+            logger.info("Pane " + key + ": held start of " + pkg + " waits for the pane to show");
+            return;
         }
         int r = PaneTasks.start(intent, displayId, ownerUid / 100_000);
         logger.info("Pane " + key + ": held start of " + pkg + " asked again -> " + r);
@@ -714,16 +866,22 @@ final class Pane implements PaneLayers.ProbeListener {
         if (now - refusedSince >= REFUSED_PER_MS) {
             refusedSince = now;
             refusedTakes = 0;
+            refusedUserTakes = 0;
         }
         String pkg = state.packageName;
         boolean own = PaneTasks.refusedOwn(task, taskId, pkg, top == null ? null : PaneMap.packageOf(top),
                 base == null ? null : PaneMap.packageOf(base));
         String screen = top == null ? "a screen" : top.flattenToShortString();
-        String stay = PaneTasks.refusedStays(projection, state.phase, pkg != null, own, refusedTakes, REFUSED_TAKES);
+        // paneedit: a screen the driver opened (editing, searching) has a cap of its own
+        String cause = PaneTasks.refusedCause(touchedAt, imeAt, now, USER_ACTION_MS);
+        boolean byUser = cause != null;
+        String stay = PaneTasks.refusedStays(projection, state.phase, pkg != null, own,
+                byUser ? refusedUserTakes : refusedTakes, byUser ? REFUSED_USER_TAKES : REFUSED_TAKES);
+        String why = " (not embeddable there" + (byUser ? ", " + cause : ", the app opened it by itself") + ")";
         refusedWaitUntil = 0L;
         if (stay != null) {
             logger.info("Pane " + key + ": Android refused " + screen + " on display " + displayId
-                    + " (not embeddable there) and opened task " + task + " on the head unit; it stays (" + stay + ")");
+                    + why + " and opened task " + task + " on the head unit; it stays (" + stay + ")");
             host.watchSoon();
             return;
         }
@@ -739,12 +897,12 @@ final class Pane implements PaneLayers.ProbeListener {
             host.watchSoon();
             return;
         }
-        refusedTakes++;
+        int takes = byUser ? ++refusedUserTakes : ++refusedTakes;
         boolean moved = moveIn(r);
-        logger.info("Pane " + key + ": Android refused " + screen + " on display " + displayId
-                + " (not embeddable there) and opened task " + task + " on the head unit; "
-                + (moved ? "brought back here (" + refusedTakes + "/" + REFUSED_TAKES + " this minute)"
-                        : "it did not move back here"));
+        logger.info("Pane " + key + ": Android refused " + screen + " on display " + displayId + why
+                + " and opened task " + task + " on the head unit; "
+                + (moved ? "brought back here (" + takes + "/" + (byUser ? REFUSED_USER_TAKES : REFUSED_TAKES)
+                        + " this minute)" : "it did not move back here"));
     }
 
     void key(int keyCode) {
@@ -754,6 +912,7 @@ final class Pane implements PaneLayers.ProbeListener {
 
     /** Binder thread. */
     void touch(TouchBatch b) {
+        touchedAt = SystemClock.uptimeMillis(); // paneedit
         synchronized (inputLock) {
             input.event(b, displayId, width, height);
         }
@@ -917,6 +1076,7 @@ final class Pane implements PaneLayers.ProbeListener {
         if (next != null && next != output && next != target) retired.add(next);
         next = target;
         // The probe sees the relayout; the new layer gets the first settled frame.
+        mirrorOff("a resize", false); // panesecuremirror: back once it settles
         retireProbe(probe);
         probe = new PaneLayers.Probe(PaneLayers.PROBE_RESIZE, w, h, backdropArgb, handler, this);
         try {
@@ -1002,6 +1162,7 @@ final class Pane implements PaneLayers.ProbeListener {
             next = null;
         }
         if (!parked) {
+            mirrorOff("standing in for the head unit", false); // panesecuremirror
             parked = true;
             try {
                 vd.setSurface(null);
@@ -1080,6 +1241,7 @@ final class Pane implements PaneLayers.ProbeListener {
 
     private void startProbe(int kind, PaneLayers.Output target) {
         if (vd == null) return;
+        mirrorOff("a " + kindName(kind) + " probe", false); // panesecuremirror: back once it settles
         retireProbe(probe);
         // panes: a newer layer the launcher already has (a wake's) stays the one the probe switches to
         if (target == output && next != null && next != output) target = next;
@@ -1128,9 +1290,23 @@ final class Pane implements PaneLayers.ProbeListener {
             publish();
             host.sendFrame(this, gen);
             retireBefore(gen);
+            updateMirror("the display settled"); // panesecuremirror
         }, 32L);
+        String waited = !p.waited ? "" : p.bare ? ", still its backdrop alone after the longest wait" : ", once it drew";
         logger.info("Pane " + key + ": settled " + kindName(p.kind) + " in " + p.ageMs() + " ms after " + p.frames
-                + " frame(s)" + (content ? "" : " (no content yet)") + ", output gen " + gen);
+                + " frame(s)" + (content ? "" : " (no content yet)") + waited + ", output gen " + gen);
+    }
+
+    /**
+     * panewake: the display still shows nothing but its backdrop at the probe's deadline: the launcher keeps its cover
+     * until the app draws ({@link PaneLayers#verdict}). Revealed, that frame was a black pane.
+     */
+    @Override
+    public void onAwaiting(PaneLayers.Probe p) {
+        if (p != probe) return;
+        logger.info("Pane " + key + ": " + state.packageName + " drew nothing in " + p.ageMs() + " ms of a "
+                + kindName(p.kind) + " (" + p.frames + " frame(s), the backdrop alone); covered until it draws, "
+                + "at most " + PaneLayers.AWAIT_MS / 1000 + " s");
     }
 
     private void adopt(PaneLayers.Output target) {
@@ -1177,6 +1353,13 @@ final class Pane implements PaneLayers.ProbeListener {
             return;
         }
         wake();
+        Runnable held = heldForShown;
+        if (held != null) {
+            // The start that waited for the pane to show asks now (Android may still hold it a moment: it waits again).
+            heldForShown = null;
+            heldUntil = SystemClock.uptimeMillis() + HELD_MS;
+            handler.post(held);
+        }
         // Showing a promoted pane brings its app home from full screen.
         if (state.phase == PanesContract.PHASE_PROMOTED && promotedTask > 0) demote(-2, null);
     }
@@ -1184,6 +1367,7 @@ final class Pane implements PaneLayers.ProbeListener {
     /** Hidden too long for the current fidelity: the display stops rendering and the app stops. */
     void park() {
         if (parked || vd == null || probe != null) return;
+        mirrorOff("parked", false); // panesecuremirror
         parked = true;
         try {
             vd.setSurface(null);
@@ -1200,7 +1384,9 @@ final class Pane implements PaneLayers.ProbeListener {
      * resize makes. panes: switching the woken display back to the output it rendered into before parking left the
      * launcher's picture frozen about half the time on the emulator (the display composed again, its app drew, but
      * that layer never got another frame until a resize gave the display a new one). The launcher covers the pane
-     * ("returning") from the parked state until the new generation's first frame, so no stale frame shows.
+     * ("returning") from the parked state until the new generation's first frame, so no stale frame shows. panewake: a
+     * first frame that shows its app: one of the display's backdrop alone is named only after the longest wait
+     * ({@link PaneLayers#verdict}), so a pane its app is slow to draw again stays covered instead of black.
      */
     private void wake() {
         // panezoom: standing in for the head unit, the display renders nothing until an app comes back (standDown).
@@ -1267,10 +1453,10 @@ final class Pane implements PaneLayers.ProbeListener {
         mapTold = shown;
         mapToldTask = taskId;
         logger.info("Pane " + key + ": told OverDrive Map it " + (shown ? "shows"
-                : "is hidden (it stops drawing; parks after " + PaneMap.parkAfterMs(host.fidelity(), true) / 1000 + " s)"));
+                : "is hidden (it stops drawing; not parked, so its last frame is there when it shows)"));
     }
 
-    /** OverDrive Map runs here and knows its pane is hidden: it draws nothing, so pressure doesn't park it early. */
+    /** OverDrive Map runs here and knows its pane is hidden: it draws nothing, so it never parks ({@link PaneMap}). */
     boolean mapQuiet() {
         return !shown && Boolean.FALSE.equals(mapTold) && state.phase == PanesContract.PHASE_RUNNING
                 && PanesContract.APP_OVERDRIVE_MAP.equals(state.packageName);
@@ -1290,6 +1476,7 @@ final class Pane implements PaneLayers.ProbeListener {
         boolean focused = focusedDisplay == displayId;
         if (focused) flags |= PanesContract.STATE_FOCUSED;
         state.imeHeight = focused && !trusted && imeHeight > 0 ? imeHeight : 0;
+        if (focused && imeHeight > 0) imeAt = now; // paneedit: the driver types into this pane's app
         state.flags = flags;
         if (roots == null) {
             publish();
@@ -1352,6 +1539,7 @@ final class Pane implements PaneLayers.ProbeListener {
             state.phase = PanesContract.PHASE_RUNNING;
             state.reason = PanesContract.REASON_NONE;
             leftLogged = null; // paneleft: a later end or move is logged again
+            watchSecure(); // panesecure
             publish();
             return;
         }
@@ -1461,8 +1649,11 @@ final class Pane implements PaneLayers.ProbeListener {
             host.watchSoon();
             return;
         }
-        refusedWaitUntil = SystemClock.uptimeMillis() + REFUSED_WAIT_MS; // panestay
-        standIn("its app opened on the head unit");
+        long now = SystemClock.uptimeMillis();
+        refusedWaitUntil = now + REFUSED_WAIT_MS; // panestay
+        // paneedit: the log says whether the driver's tap or typing just came before (an edit opening a new screen)
+        String cause = PaneTasks.refusedCause(touchedAt, imeAt, now, USER_ACTION_MS);
+        standIn("its app opened on the head unit" + (cause != null ? " " + cause : " with no tap in the pane"));
         host.watchSoon();
     }
 
@@ -1492,6 +1683,7 @@ final class Pane implements PaneLayers.ProbeListener {
     private void set(int phase, int reason) {
         state.phase = phase;
         state.reason = reason;
+        if (phase != PanesContract.PHASE_RUNNING) forgetSecure(); // panesecure
         if (phase != PanesContract.PHASE_RUNNING && phase != PanesContract.PHASE_PROMOTED
                 && phase != PanesContract.PHASE_LAUNCHING) {
             state.taskId = -1;
@@ -1513,6 +1705,7 @@ final class Pane implements PaneLayers.ProbeListener {
     /** After the launcher died: its SurfaceView took this output with it, so the display gets a fresh one. */
     void renewOutput() {
         if (vd == null) return;
+        mirrorOff("a fresh output", false); // panesecuremirror: its layer went with the old output
         PaneLayers.Output fresh = PaneLayers.output(layerName(), ++generation, width, height);
         if (next != null && next != output) retired.add(next); // panes: a wake's or a resize's layer not adopted yet
         if (probe != null) {
@@ -1529,6 +1722,7 @@ final class Pane implements PaneLayers.ProbeListener {
         retireBefore(generation);
         if (probe == null && !parked && state.frameGeneration > 0) state.frameGeneration = fresh.generation;
         publish();
+        updateMirror("a fresh output"); // panesecuremirror
     }
 
     /**
@@ -1588,6 +1782,7 @@ final class Pane implements PaneLayers.ProbeListener {
 
     void destroy() {
         handler.removeCallbacks(turnCheck); // panefit
+        if (mirror.on()) mirror.stop(null, null, handler); // panesecuremirror: the display goes with the pane
         if (probe != null) {
             probe.release();
             probe = null;
@@ -1614,6 +1809,7 @@ final class Pane implements PaneLayers.ProbeListener {
     private void onDisplayStopped() {
         if (vd == null) return;
         logger.warn("Pane " + key + ": display stopped by Android");
+        if (mirror.on()) mirror.stop(null, null, handler); // panesecuremirror
         vd = null;
         displayId = -1;
         set(PanesContract.PHASE_FAILED, PanesContract.REASON_DISPLAY_LOST);
@@ -1629,6 +1825,7 @@ final class Pane implements PaneLayers.ProbeListener {
                 + (plan != null ? " fit " + PaneFit.modeName(mode()) + "/" + PaneFit.kindName(plan.kind) : "")
                 + (away ? " standing in" : "") + (fixedSize ? " fixed-size" : "") + (projection ? " projection" : "")
                 + (uprightHold ? " upright-hold" : "")
-                + (parked ? " parked" : "") + (shown ? " shown" : " hidden") + " " + state;
+                + (parked ? " parked" : "") + (mirror.on() ? " secure-mirror" : "") + (shown ? " shown" : " hidden") + " "
+                + state;
     }
 }

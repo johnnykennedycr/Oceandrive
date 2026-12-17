@@ -481,8 +481,9 @@ BYD.surveillance = {
         // race) or hit a transient daemon-not-ready window. Mirrors what
         // visibilitychange already does — same idempotent reload.
         var self = this;
-        // A live Simple/Advanced switch changes which tabs Apply covers.
-        window.addEventListener('od:ui-mode', function () { self.markChanged(); });
+        // A live Simple/Advanced switch changes which tabs Apply covers, and what the choices say.
+        window.addEventListener('od:ui-mode', function () { self.markChanged(); self.renderSimple(); });
+        if (BYD.i18n && BYD.i18n.onChange) BYD.i18n.onChange(function () { self.renderSimple(); });
         document.addEventListener('ot-tabs:active-changed', function (ev) {
             self.markChanged();
             try {
@@ -665,6 +666,7 @@ BYD.surveillance = {
             const data = await resp.json();
             if (data.success && !this.hasUnsavedChanges) {
                 this.config.surveillanceStorageType = data.surveillanceStorageType || 'INTERNAL';
+                this.renderSimple();
             }
         } catch (e) {
             console.warn('Failed to load surveillance storage type:', e);
@@ -690,15 +692,19 @@ BYD.surveillance = {
             const today = document.getElementById('eventsToday');
             if (data.indexUnavailable) {
                 this._indexDown = true;
+                this._todayCount = null;
+                this.renderSimple();
                 if (today) today.textContent = '--';
                 return;
             }
             this._indexDown = false;
             if (data.success) {
+                const count = data.byType ? (data.byType.sentry || {}).todayCount : data.sentryTodayCount;
+                this._todayCount = parseInt(count, 10) || 0;
+                this.renderSimple();
                 if (today) {
-                    const count = data.byType ? (data.byType.sentry || {}).todayCount : data.sentryTodayCount;
                     // Keep the arrow separate for RTL mirroring.
-                    today.innerHTML = (parseInt(count, 10) || 0)
+                    today.innerHTML = this._todayCount
                         + ' <span class="rtl-flip-arrow" aria-hidden="true">\u2192</span>';
                 }
 
@@ -934,7 +940,7 @@ BYD.surveillance = {
         }
         this._dirtyByTab = dirtyByTab;
 
-        // Apply button reflects the active tab only; flat Simple shows every tab, so any of them.
+        // Apply button reflects the active tab only; the one-page layout shows every tab, so any of them.
         var btn = document.getElementById('btnApply');
         if (btn) {
             var activeIsDirty = this._flatSimple() ? this.hasUnsavedChanges : !!dirtyByTab[this._activeTabId()];
@@ -972,6 +978,7 @@ BYD.surveillance = {
         ["assistOff.whileDriving", false, "survAssistOffWhileDrivingRow", "assistDriving"],
         ["lowPowerWhileParked", false, "survLowPowerMode", "parked"],
         ["keepUsbPowerOnAccOff", true, "survKeepUsbPower", null],
+        ["lowSocCutoffPercent", 10, "lowSocCutoffSlider", "parked"],
         ["environmentPreset", "outdoor", "envPresetBtns", "smart"],
         ["sensitivityLevel", 3, "v2SensitivitySlider", "smart"],
         ["detectionZone", "normal", "detectionZoneBtns", "smart"],
@@ -1000,7 +1007,7 @@ BYD.surveillance = {
         ["screenDeterrentZone", "follow", "screenDeterrentZoneRow", "screen"],
         ["screenDeterrentMaxSessionSeconds", 0, "screenDeterrentMaxSessionRow", "screen"],
         ["screenDeterrentCooldownSeconds", 0, "screenDeterrentCooldownRow", "screen"],
-        ["deterrentTrigger", "any", "deterrentTriggerRow", "deter"],
+        ["deterrentTrigger", "any", "deterrentTriggerRow", "trigger"],
         ["deterrentZone", "follow", "deterrentZoneRow", "deter"],
         ["deterrentScheduleEnabled", false, "deterrentScheduleRow", "deter"],
         ["deterrentScheduleStartMin", 1200, "deterrentScheduleTimesRow", "schedule"],
@@ -1133,6 +1140,7 @@ BYD.surveillance = {
             screen: screen,
             message: screen && live.screenDeterrentHasImage !== true,
             deter: deter,
+            trigger: deter && cfg.deterrentTrigger !== 'person',  // what the Simple card itself picks, and says
             schedule: deter && cfg.deterrentScheduleEnabled === true,
             impact: cfg.impactDetection === true,
             rectify: this._cameraMode !== 'dilink4',
@@ -1778,6 +1786,7 @@ BYD.surveillance = {
         // Explanatory note (shown only when inert).
         const note = document.getElementById('postOffDisabledNotice');
         if (note) note.style.display = inert ? '' : 'none';
+        this.renderSimple();
     },
 
     /**
@@ -1856,7 +1865,7 @@ BYD.surveillance = {
             const proceed = BYD.utils.confirmDialog({
                 title: t('surveillance.usb_off_confirm_title', 'Turn off USB power?'),
                 body: t('surveillance.usb_off_confirm_body',
-                    'The SD card shares the USB power rail, so it will be unpowered while parked. '
+                    'The SD card shares power with the USB ports, so it will be unpowered while parked. '
                     + 'Sentry will be switched to Internal storage so recording keeps working. '
                     + 'You can switch back to the SD card after turning USB power on again.'),
                 confirmLabel: t('surveillance.usb_off_confirm_ok', 'Turn off & use Internal'),
@@ -1951,7 +1960,7 @@ BYD.surveillance = {
                       const msg = wakeOnly
                           ? (on
                               ? t('surveillance.keep_usb_wake_saved_on',
-                                  'Android wake requested while parked; hardware power remains best-effort')
+                                  'The head unit will try to stay awake while parked; USB and SD-card power is not guaranteed')
                               : t('surveillance.keep_usb_wake_saved_off',
                                   'The head unit may sleep while parked (applies from the next switch-off)'))
                           : (on
@@ -2176,9 +2185,9 @@ BYD.surveillance = {
               if (BYD.utils && BYD.utils.toast) {
                   const msg = on
                       ? t('surveillance.di5_cloud_keepalive_saved_on',
-                          'DI5 cloud keep-alive enabled')
+                          'DiLink 5 cloud keep-alive enabled')
                       : t('surveillance.di5_cloud_keepalive_saved_off',
-                          'DI5 cloud keep-alive disabled');
+                          'DiLink 5 cloud keep-alive disabled');
                   BYD.utils.toast(msg, 'success');
               }
           }).catch(function (error) {
@@ -2191,7 +2200,7 @@ BYD.surveillance = {
               self.applyDi5CloudKeepAliveUI();
               if (BYD.utils && BYD.utils.toast) {
                   const fallback = error && error.message
-                      ? error.message : 'Could not save DI5 cloud keep-alive';
+                      ? error.message : 'Could not save DiLink 5 cloud keep-alive';
                   BYD.utils.toast(t(
                       'surveillance.di5_cloud_keepalive_save_failed',
                       fallback), 'error');
@@ -2270,11 +2279,11 @@ BYD.surveillance = {
             title: t('surveillance.di5_parked_keepalive_confirm_title',
                 'Enable DiLink 5 parked keep-alive?'),
             body: t('surveillance.di5_parked_keepalive_confirm_body',
-                'This feature helps keep the head unit and vehicle systems awake '
-                + 'while the car is off. It works locally without cloud or internet access, '
-                + 'uses more 12V battery, and depends on the vehicle firmware. It stops below '
-                + 'the voltage cutoff. Enable it only after verifying parked ADB and camera '
-                + 'availability on your vehicle.'),
+                'This helps keep the head unit and the car\'s systems awake while the car is '
+                + 'off. It works without BYD Cloud or internet access, uses more 12V battery, '
+                + 'and depends on the car\'s own software. It stops if the car reports a low 12V '
+                + 'battery. After enabling it, check that OverDrive and the cameras still work '
+                + 'while the car is parked.'),
             confirmLabel: t('surveillance.di5_parked_keepalive_confirm_ok', 'Enable'),
             cancelLabel: t('common.cancel', 'Cancel'),
             danger: false
@@ -2291,7 +2300,7 @@ BYD.surveillance = {
             self.config.di5ParkedKeepAlive = previous;
             if (BYD.utils && BYD.utils.toast) {
                 BYD.utils.toast(t('surveillance.di5_parked_keepalive_save_failed',
-                    'Could not save DI5 parked keep-alive'), 'error');
+                    'Could not save DiLink 5 parked keep-alive'), 'error');
             }
         });
     },
@@ -2313,9 +2322,9 @@ BYD.surveillance = {
               if (BYD.utils && BYD.utils.toast) {
                   const msg = on
                       ? t('surveillance.di5_parked_keepalive_saved_on',
-                          'DI5 parked keep-alive enabled (applies on the next parked tick)')
+                          'DiLink 5 parked keep-alive enabled (applies while the car is off)')
                       : t('surveillance.di5_parked_keepalive_saved_off',
-                          'DI5 parked keep-alive disabled');
+                          'DiLink 5 parked keep-alive disabled');
                   BYD.utils.toast(msg, 'success');
               }
           }).catch(function (error) {
@@ -2329,7 +2338,7 @@ BYD.surveillance = {
               self.applyDi5ParkedKeepAliveUI();
               if (BYD.utils && BYD.utils.toast) {
                   const fallback = error && error.message
-                      ? error.message : 'Could not save DI5 parked keep-alive';
+                      ? error.message : 'Could not save DiLink 5 parked keep-alive';
                   BYD.utils.toast(t(
                       'surveillance.di5_parked_keepalive_save_failed',
                       fallback), 'error');
@@ -2371,6 +2380,7 @@ BYD.surveillance = {
             && (this.config.operatingMode || 'onAndOff') === 'onAndOff'
             && this.config.di5ParkedKeepAlive !== true;
         note.style.display = show ? '' : 'none';
+        this.renderSimple();
     },
 
     /**
@@ -2608,6 +2618,7 @@ BYD.surveillance = {
             noLimit.disabled = !supported || !enabled
                 || (this.config.operatingMode || 'onAndOff') === 'onOnly';
         }
+        this.renderSimple();
     },
 
     /** Notice button: same path as switching the keep-alive toggle ON (consent dialog included). */
@@ -2683,7 +2694,7 @@ BYD.surveillance = {
             self._setAssistOffLocal(control, previous);
             if (BYD.utils && BYD.utils.toast) {
                 BYD.utils.toast(t('surveillance.assist_off_confirm_unavailable',
-                    'Confirmation unavailable — the assist-off setting was not enabled'), 'error');
+                    'Confirmation unavailable — the setting was not enabled'), 'error');
             }
             return;
         }
@@ -2694,29 +2705,29 @@ BYD.surveillance = {
             ? t('surveillance.assist_off_while_driving', 'Apply even when already driving')
             : t('surveillance.assist_off_' + control, control.toUpperCase());
         let body = controlName + '. ' + (drive ? t('surveillance.assist_off_while_driving_confirm_body',
-            'The selected features are switched off as soon as the car\'s assist service is '
-            + 'ready, even if you have already pulled away, instead of skipping that ignition. '
+            'The selected features are switched off as soon as the car is '
+            + 'ready, even if you have already pulled away, instead of being skipped for that start. '
             + 'This changes driver-assistance settings while the car is moving, as the car\'s own '
             + 'settings allow.') : t('surveillance.assist_off_confirm_body',
-            'This disables a driver-assistance feature at EVERY ignition, as soon as the '
-            + 'car\'s assist service is ready and only while the car is stationary (unless '
-            + '"Apply even when already driving" is on). The car '
-            + 'would otherwise keep or restore that feature on each power cycle. The write is '
-            + 'read back to confirm where the car offers a readback. Enable it only if you '
+            'This turns a driver-assistance feature off EVERY time the car turns on, as soon as the '
+            + 'car is ready and only while it is stopped (unless '
+            + '"Apply even when already driving" is on). Otherwise the car '
+            + 'keeps that feature, or turns it back on, at each start. Where the car allows it, '
+            + 'OverDrive then checks that the feature is off. Enable it only if you '
             + 'understand what this feature does on your car.'));
         if (this._parkedAssist(control)) {
             body = controlName + '. ' + t('surveillance.assist_off_' + control + '_parked_desc',
                 'Only while in Park at 0 km/h. Check this setting on the car.');
         } else if (control === 'cpd') {
             body += ' ' + t('surveillance.assist_off_cpd_desc',
-                'For cars with no cabin-camera CPD switch, such as the Sealion 7 model.');
+                'For cars with no cabin-camera child presence detection switch, such as the Sealion 7 model.');
         }
         const proceed = BYD.utils.confirmDialog({
             title: drive
                 ? t('surveillance.assist_off_while_driving_confirm_title',
-                    'Apply the assist-off profile while driving?')
+                    'Turn the selected features off while driving?')
                 : t('surveillance.assist_off_confirm_title',
-                    'Turn a driver-assistance feature off at every ignition?'),
+                    'Turn a driver-assistance feature off every time the car turns on?'),
             body: body,
             confirmLabel: t('surveillance.assist_off_confirm_ok', 'Enable'),
             cancelLabel: t('common.cancel', 'Cancel'),
@@ -2763,9 +2774,9 @@ BYD.surveillance = {
               if (BYD.utils && BYD.utils.toast) {
                   const msg = on
                       ? t('surveillance.assist_off_saved_on',
-                          'Assist-off enabled (applies at the next ignition)')
+                          'Saved — applies the next time the car turns on')
                       : t('surveillance.assist_off_saved_off',
-                          'Assist-off disabled');
+                          'Saved');
                   BYD.utils.toast(msg, 'success');
               }
           }).catch(function (error) {
@@ -3642,8 +3653,8 @@ BYD.surveillance = {
         swapKeepUsbText(keepUsbName, 'surveillance.keep_usb_wake_name',
             'Keep head unit awake while parked');
         swapKeepUsbText(keepUsbDesc, 'surveillance.keep_usb_wake_desc',
-            'Uses Android CPU and network locks after the car is switched off. '
-                + 'The vehicle firmware may still remove USB or SD-card power.');
+            'Asks the head unit\'s processor and Wi-Fi to stay awake after the car is '
+                + 'switched off. The car may still put the head unit to sleep or cut power to the USB ports or SD card.');
         if (keepUsbNote) keepUsbNote.style.display = wakeOnly ? 'block' : 'none';
         // Reflect the "recording to Internal because USB power is off" notice.
         this.updateUsbPowerStorageNotice();
@@ -3976,10 +3987,78 @@ BYD.surveillance = {
         return 'general';
     },
 
-    // Simple mode lays every tab of this page out at once (app-tabs.js, data-ot-flat-simple).
+    // The new interface lays every tab of this page out at once (app-tabs.js, data-ot-flat-simple).
     _flatSimple: function () {
+        const ui = document.documentElement.getAttribute('data-od-ui');
+        const page = document.querySelector('.page-body[data-ot-flat-simple]');
+        return !!page && (ui === 'simple' || (ui === 'advanced' && page.getAttribute('data-ot-flat-simple') === 'always'));
+    },
+
+    /** Simple card (#1944). It drives the classic controls below it, so each setting keeps one code path. */
+    setSentry(on) {
+        const toggle = document.getElementById('survEnabled');
+        toggle.checked = on;
+        this.toggleSurveillance();
+        this.renderSimple();
+    },
+
+    /** What stops Sentry while parked, if anything: 'stop' and 'power' have a one-tap fix, 'cameras' has none. */
+    _parkedBlock() {
+        const c = this.config;
+        if (c.operatingMode === 'onOnly') return 'stop';
+        if (this._cameraMode === 'dilink5' && c.di5ParkedKeepAlive !== true) return 'power';
+        return c.byd100fParkedSentrySupported === true && c.byd100fParkedSentry !== true ? 'cameras' : '';
+    },
+
+    fixParked() {
+        if (this._parkedBlock() === 'stop') this.setOperatingMode('onAndOff');
+        else this.enableDi5ParkedKeepAliveFromNotice();
+    },
+
+    /** Simple limits lights and horn to people; a trigger picked in Advanced, or people not detected, is left alone. */
+    _peopleOnly() {
+        const c = this.config;
         return document.documentElement.getAttribute('data-od-ui') === 'simple'
-            && !!document.querySelector('.page-body[data-ot-flat-simple]');
+            && (c.deterrentTrigger || 'any') === 'any' && c.detectPerson !== false;
+    },
+
+    chooseDeterrent(value) {
+        this.updateDeterrent(value, value !== 'silent' && this._peopleOnly() ? 'person' : null);
+    },
+
+    renderSimple() {
+        const dash = document.getElementById('survDash');
+        if (!dash || !this.savedConfig) return;
+        const c = this.config, live = this._live || {}, places = window.SafeLocations || {};
+        const $ = id => document.getElementById(id);
+        // Unchanged text stays put, so a screen reader hears only real changes.
+        const say = (el, text) => { if (el.textContent !== text) el.textContent = text; };
+        const t = (key, vars) => BYD.i18n.t('surveillance.simple_' + key, vars);
+        const on = $('survEnabled').checked;
+        const block = on ? this._parkedBlock() : '';
+        const paused = live.paused && places.featureEnabled !== false;
+        const always = c.accOffMode === 'continuous';
+        const action = c.deterrentAction || 'silent';
+        dash.classList.toggle('is-on', on);
+        dash.classList.toggle('is-fault', !!block);
+        $('survDashOn').checked = on;
+        $('survDashOn').disabled = !!this._surveillanceTogglePending;
+        document.querySelectorAll('input[name="survDo"]').forEach(r => { r.disabled = false; });
+        say($('survDashState'), !on ? t('state_off') : block ? t('state_blocked')
+            : paused ? (live.zone ? t('state_paused', { name: live.zone }) : t('state_paused_here'))
+            : live.watching ? t('state_watching')
+            : always ? t('state_always') : t(c.armMode === 'power' ? 'state_power' : 'state_lock'));
+        $('survFix').hidden = !block;
+        if (block) say($('survFixText'), t('fix_' + block));
+        $('survFixBtn').hidden = block === 'cameras';
+        // Continuous recording looks for nothing, so nothing sets off the lights or horn.
+        $('survWhen').hidden = !!block || always;
+        say($('survWhenTitle'), t(c.deterrentTrigger === 'person' || (action === 'silent' && this._peopleOnly()) ? 'if_person' : 'if_any'));
+        document.querySelectorAll('input[name="survDo"]').forEach(r => { r.checked = r.value === action; });
+        $('survNeedAccount').hidden = !on || !!block || always || action === 'silent' || !!c.bydCloudEnabled;
+        say($('survSimpleToday'), this._todayCount == null ? '' : BYD.i18n.t('recording.simple_today', { n: this._todayCount }));
+        const storage = { INTERNAL: 'events.storage_internal', SD_CARD: 'events.storage_sd_card', USB: 'events.storage_usb' }[c.surveillanceStorageType];
+        say($('survSimpleStorage'), storage ? BYD.i18n.t(storage) : '');
     },
 
     applySettings() {
@@ -3993,7 +4072,7 @@ BYD.surveillance = {
         btn.disabled = true;
 
         try {
-            // Flat Simple shows every tab, so Apply saves each dirty one, not just the remembered tab.
+            // The one-page layout shows every tab, so Apply saves each dirty one, not just the remembered tab.
             const flat = this._flatSimple();
             const dirty = this._tabDirty();
             const tabs = flat ? Object.keys(dirty).filter(t => dirty[t]) : [this._activeTabId()];
@@ -4306,6 +4385,8 @@ BYD.surveillance = {
      */
     updateFromStatus(status) {
         this.syncBluetoothKeepAlive(status.bluetoothKeepAlive);
+        this._live = { watching: status.gpuSurveillance === true, paused: !!(status.safeZoneSuppressed || status.inSafeZone), zone: status.safeZoneName };
+        this.renderSimple();
         const survState = document.getElementById('survState');
         if (survState) {
             if (status.byd100fParkedSentryBlocked === true) {
@@ -4333,24 +4414,32 @@ BYD.surveillance = {
 
     // ── Deterrent Action ────────────────────────────────────────────────
 
-    updateDeterrent(value) {
-        const previous = this.config.deterrentAction || 'silent';
+    /** trigger, when given, is saved with the action: lights and horn never run on the trigger being replaced. */
+    updateDeterrent(value, trigger) {
+        const change = { deterrentAction: value };
+        if (trigger) change.deterrentTrigger = trigger;
+        const previous = { deterrentAction: this.config.deterrentAction || 'silent', deterrentTrigger: this.config.deterrentTrigger || 'any' };
         const writeVersion = this._nextImmediateWrite('deterrentAction');
-        this.config.deterrentAction = value;
+        Object.assign(this.config, change);
         this.updateDeterrentUI();
         // Save immediately (deterrent is independent of the Apply button)
-        this._writeJson('/api/surveillance/config', { deterrentAction: value })
+        this._writeJson('/api/surveillance/config', change)
             .then(() => {
-                if (this.savedConfig) this.savedConfig.deterrentAction = value;
+                if (this.savedConfig) Object.assign(this.savedConfig, change);
                 if (!this._isLatestImmediateWrite('deterrentAction', writeVersion)) return;
-                this.config.deterrentAction = value;
+                Object.assign(this.config, change);
                 this.updateDeterrentUI();
                 this.markChanged();
             }).catch(e => {
+                // A later write of the action alone must not leave this trigger shown as saved.
+                if (trigger && this.config.deterrentTrigger === trigger) {
+                    this.config.deterrentTrigger = (this.savedConfig && this.savedConfig.deterrentTrigger) || previous.deterrentTrigger;
+                    this.updateDeterrentUI();
+                }
                 if (!this._isLatestImmediateWrite('deterrentAction', writeVersion)) return;
-                this.config.deterrentAction = this.savedConfig
-                        && this.savedConfig.deterrentAction
-                    ? this.savedConfig.deterrentAction : previous;
+                Object.keys(change).forEach(k => {
+                    this.config[k] = (this.savedConfig && this.savedConfig[k]) || previous[k];
+                });
                 this.updateDeterrentUI();
                 if (BYD.utils && BYD.utils.toast) {
                     BYD.utils.toast(
@@ -4605,6 +4694,7 @@ BYD.surveillance = {
         }
 
         this.updateScreenDeterrentUI();
+        this.renderSimple();
     },
 
     // ── Screen Deterrent ───────────────────────────────────────────────────

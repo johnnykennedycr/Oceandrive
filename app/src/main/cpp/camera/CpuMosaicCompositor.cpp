@@ -19,6 +19,9 @@
 #include <sched.h>
 #include <stdio.h>
 #endif
+#ifdef __ANDROID__
+#include <sys/system_properties.h>
+#endif
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
 #include <arm_neon.h>
 #define OD_CPU_MOSAIC_NEON 1
@@ -139,24 +142,23 @@ static bool disjointFrameBuffers(const Planes& src, const Planes& dst, Chroma ds
 // Specialize the separate-tile loop so layouts with no adjacent pair keep their inner loops.
 template <bool joinAdjacent>
 static void copyGridRows(const Planes& s, const Planes& d, Chroma dc,
-                         const int srcX[4], int camW, int camH, int skipY, int skipC) {
+                         const int srcX[4], int camW, int camH, int skipY, int skipC,
+                         int firstRow, int endRow) {
     const Chroma sc = chromaOf(s.u, s.v, s.pixUV);
     const bool interleaved = sc != kStrided && dc != kStrided;
     const uint8_t* sBase = sc == kNv21 ? s.v : s.u;
     uint8_t* dBase = dc == kNv21 ? d.v : d.u;
-    const int halfH = camH / 2;
-
     for (int q = 0; q < 4; ++q) {
         const int ox = (q & 1) * camW;
         const int oy = (q >> 1) * camH;
         const int sx = srcX[q];
         const bool pair = joinAdjacent && !(q & 1) && srcX[q + 1] == sx + camW;
         const int copyW = pair ? camW * 2 : camW;
-        for (int r = std::max(0, skipY - oy); r < camH; r++) {
+        for (int r = std::max(firstRow, skipY - oy); r < endRow; r++) {
             memcpy(d.y + (size_t) (oy + r) * d.rowY + ox, s.y + (size_t) r * s.rowY + sx,
                    (size_t) copyW);
         }
-        for (int r = std::max(0, skipC - oy / 2); r < halfH; r++) {
+        for (int r = std::max(firstRow / 2, skipC - oy / 2); r < endRow / 2; r++) {
             const size_t sRow = (size_t) r * s.rowUV;
             const size_t dRow = (size_t) (oy / 2 + r) * d.rowUV;
             if (interleaved) {
@@ -176,11 +178,28 @@ static void copyGridRows(const Planes& s, const Planes& d, Chroma dc,
     }
 }
 
+// Joined-path stripe height: 2 rows, or 16 (the old height) with debug.od.opt.grid_rows=0.
+// Read once per process.
+static int gridStripeRows() {
+#ifdef __ANDROID__
+    static const int rows = [] {
+        char value[PROP_VALUE_MAX] = {};
+        __system_property_get("debug.od.opt.grid_rows", value);
+        return strcmp(value, "0") == 0 ? 16 : 2;
+    }();
+    return rows;
+#else
+    return 2;
+#endif
+}
+
 // Quadrants: 0=TL, 1=TR, 2=BL, 3=BR; srcX[q] is the tile's left column in the strip.
 // skipY / skipC: leading destination luma / chroma rows not written, because the
 // overlay blend overwrites them whole (overlayCoveredTop).
-int composeGrid(const Planes& s, int srcW, int srcH, const Planes& d, int dstW, int dstH,
-                const int srcX[4], int camW, int camH, int skipY = 0, int skipC = 0) {
+// stripeRows: joined-path rows per pass (below 1 runs as 1); every height writes the same bytes.
+int composeGridStriped(const Planes& s, int srcW, int srcH, const Planes& d, int dstW, int dstH,
+                       const int srcX[4], int camW, int camH, int skipY, int skipC,
+                       int stripeRows) {
     if (camW <= 0 || camH <= 0 || (camW & 1) || (camH & 1)) return -10;
     if (camW > dstW / 2 || camH > dstH / 2 || srcH < camH || srcW < camW) return -11;
     for (int q = 0; q < 4; q++) {
@@ -199,15 +218,27 @@ int composeGrid(const Planes& s, int srcW, int srcH, const Planes& d, int dstW, 
 
     skipY = std::max(skipY, 0);
     skipC = std::max(skipC, 0);
+    stripeRows = std::max(stripeRows, 1);
     const Chroma dc = chromaOf(d.u, d.v, d.pixUV);
     // Join only left-to-right neighbors on the same row, with no plane aliasing.
     if ((srcX[1] == srcX[0] + camW || srcX[3] == srcX[2] + camW)
             && disjointFrameBuffers(s, d, dc)) {
-        copyGridRows<true>(s, d, dc, srcX, camW, camH, skipY, skipC);
+        // Visit the same source rows across all tiles, keeping their working set local.
+        for (int first = 0; first < camH;) {
+            const int end = first + std::min(stripeRows, camH - first);
+            copyGridRows<true>(s, d, dc, srcX, camW, camH, skipY, skipC, first, end);
+            first = end;
+        }
     } else {
-        copyGridRows<false>(s, d, dc, srcX, camW, camH, skipY, skipC);
+        copyGridRows<false>(s, d, dc, srcX, camW, camH, skipY, skipC, 0, camH);
     }
     return 0;
+}
+
+int composeGrid(const Planes& s, int srcW, int srcH, const Planes& d, int dstW, int dstH,
+                const int srcX[4], int camW, int camH, int skipY = 0, int skipC = 0) {
+    return composeGridStriped(s, srcW, srcH, d, dstW, dstH, srcX, camW, camH, skipY, skipC,
+                              gridStripeRows());
 }
 
 // Table layout: int32 header[4] {magic, w, h, ready}, int32 spansY[h][2],
