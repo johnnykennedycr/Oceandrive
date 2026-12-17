@@ -759,13 +759,8 @@ class CustomiseOverlay(
         body.addView(SegmentedControl(context, climates.map { it.second }, climates.indexOfFirst { it.first == bar.climate }.let { if (it < 0) 1 else it }, look) { i ->
             prefs.setBarClimate(climates[i].first); bar = prefs.loadBar(); onChanged(); select(section)
         })
-        body.addView(context.textView("Minimal: temperatura do motorista e ventoinha.\nBalanced: as duas temperaturas, ventoinha, assento e desembaçador.\nFull: Balanced, mais recirculação e desembaçador traseiro, conforme o espaço.", 11f, look.textMuted).apply {
+        body.addView(context.textView("Minimal: temperatura do motorista e ventoinha.\nBalanced: as duas temperaturas, ventoinha e desembaçador.\nFull: Balanced, mais reciclagem de ar e desembaçador traseiro, conforme o espaço.", 11f, look.textMuted).apply {
             setPadding(0, context.dp(4), 0, 0)
-        })
-        sectionTitle("Teclas de assento")
-        val seats = listOf("auto" to "Auto", "heating" to "Calor", "ventilation" to "Ventilação", "both" to "Ambos", "off" to "Nenhum")
-        body.addView(SegmentedControl(context, seats.map { it.second }, seats.indexOfFirst { it.first == bar.seatKeys }.let { if (it < 0) 0 else it }, look) { i ->
-            prefs.setSeatKeys(seats[i].first); bar = prefs.loadBar(); onChanged(); select(section)
         })
         sectionTitle("Lado da navegação")
         val sides = listOf("auto" to "Auto", "left" to "Esquerda", "right" to "Direita")

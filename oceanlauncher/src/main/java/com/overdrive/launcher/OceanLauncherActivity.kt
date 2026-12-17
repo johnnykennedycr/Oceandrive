@@ -120,10 +120,9 @@ class OceanLauncherActivity : Activity(), BarHost {
     private var locationLabel = "--"
     private var gpsLat = Double.NaN
     private var gpsLng = Double.NaN
-    private var gpsHeading = 0f
-    private var gpsCity: String? = null
-    private var gpsCityLat = Double.NaN
-    private var gpsCityLng = Double.NaN
+    private var gpsPlaceLabel: String? = null
+    private var gpsPlaceLat = Double.NaN
+    private var gpsPlaceLng = Double.NaN
     private var wallpaperColorCache: Pair<String, Int?>? = null
     private var awaitingPhoto = false
     private var pendingPhotoMode: DriveMode? = null
@@ -731,11 +730,21 @@ class OceanLauncherActivity : Activity(), BarHost {
         if (canonical == "drawer") return getDrawable(R.drawable.ic_apps) to roleLabel
         val pkg = when {
             canonical.startsWith("app:") -> canonical.removePrefix("app:")
+            canonical == "od" -> "com.overdrive.app"
             canonical.startsWith("mode:") || canonical.startsWith("sc:") -> null
             else -> dockRole(canonical)?.let { InstalledApps.defaultPackageFor(this, it) }
         }
         val app = pkg?.let { p -> apps.firstOrNull { it.pkg == p } }
         if (app != null) return app.icon to app.label
+        if (pkg != null) {
+            try {
+                val ai = packageManager.getApplicationInfo(pkg, 0)
+                val icon = packageManager.getApplicationIcon(ai)
+                val label = packageManager.getApplicationLabel(ai).toString().ifBlank { roleLabel ?: pkg }
+                return icon to label
+            } catch (_: Throwable) {}
+        }
+        if (canonical == "od") return getDrawable(R.drawable.ic_overdrive) to roleLabel
         return null to roleLabel
     }
 
@@ -859,7 +868,14 @@ class OceanLauncherActivity : Activity(), BarHost {
         }
         val outside = feed.envTempC ?: s?.outsideTempC?.takeIf { !it.isNaN() } ?: feed.weatherTemperature()
         val pmIn = feed.airPmIn; val pmOut = feed.airPmOut
-        val place = feed.envPlace ?: locationLabel.takeIf { it != "--" }
+        val localPlace = locationLabel.takeIf { it != "--" }
+        val envPlace = feed.envPlace
+        val place = when {
+            localPlace != null && localPlace.contains(',') -> localPlace
+            envPlace != null && envPlace.contains(',') -> envPlace
+            localPlace != null -> localPlace
+            else -> envPlace
+        }
         val clear = cfg.theme == ThemeChoice.CLEAR
         val miles = cfg.distanceUnit == "mi"
         val distUnit = if (miles) "mi" else "km"
@@ -2101,8 +2117,7 @@ class OceanLauncherActivity : Activity(), BarHost {
         if (o.has("steeringDeg")) steer = (o.optDouble("steeringDeg", 0.0) / 540.0).toFloat().coerceIn(-1f, 1f)
         if (o.has("lat")) gpsLat = o.optDouble("lat", Double.NaN)
         if (o.has("lng")) gpsLng = o.optDouble("lng", Double.NaN)
-        if (o.has("heading")) gpsHeading = o.optDouble("heading", 0.0).toFloat()
-        val label = if (!gpsLat.isNaN() && !gpsLng.isNaN()) resolveLocationLabel(gpsLat, gpsLng, gpsHeading) else null
+        val label = if (!gpsLat.isNaN() && !gpsLng.isNaN()) resolveLocationLabel(gpsLat, gpsLng) else null
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
             steerNorm = steer
@@ -2114,32 +2129,36 @@ class OceanLauncherActivity : Activity(), BarHost {
         }
     }
 
-    private fun cardinal(heading: Float): String {
-        val dirs = arrayOf("N", "NE", "L", "SE", "S", "SO", "O", "NO")
-        val idx = ((heading + 22.5f) / 45f).toInt() % 8
-        return if (heading.isNaN() || heading < 0f) "--" else dirs[(idx + 8) % 8]
-    }
+    private fun firstNonBlank(vararg values: String?): String? =
+        values.firstOrNull { !it.isNullOrBlank() }?.trim()
 
-    private fun resolveLocationLabel(lat: Double, lng: Double, heading: Float): String {
+    /** Current neighbourhood and city, e.g. "Ipanema, Rio de Janeiro" or "Ceilândia, Brasília". */
+    private fun resolveLocationLabel(lat: Double, lng: Double): String {
         if (lat.isNaN() || lng.isNaN()) return "--"
-        val card = cardinal(heading)
-        val movedFar = gpsCityLat.isNaN() || gpsCityLng.isNaN() ||
-            abs(lat - gpsCityLat) > 0.05 || abs(lng - gpsCityLng) > 0.05
-        var city = gpsCity
-        if (city == null || movedFar) {
-            city = try {
-                val geocoder = android.location.Geocoder(this, Locale.getDefault())
-                @Suppress("DEPRECATION")
-                val addrs: MutableList<android.location.Address>? = geocoder.getFromLocation(lat, lng, 1)
-                val a = addrs?.firstOrNull()
-                a?.locality?.takeIf { it.isNotBlank() }
-                    ?: a?.subAdminArea?.takeIf { it.isNotBlank() }
-                    ?: a?.adminArea?.takeIf { it.isNotBlank() }
-            } catch (_: Throwable) { null }
-            gpsCity = city
-            gpsCityLat = lat; gpsCityLng = lng
-        }
-        return if (city != null) "$card · $city" else card
+        val movedFar = gpsPlaceLat.isNaN() || gpsPlaceLng.isNaN() ||
+            abs(lat - gpsPlaceLat) > 0.01 || abs(lng - gpsPlaceLng) > 0.01
+        if (!movedFar) return gpsPlaceLabel ?: "--"
+        var label: String? = null
+        try {
+            val geocoder = android.location.Geocoder(this, Locale.getDefault())
+            @Suppress("DEPRECATION")
+            val addrs: MutableList<android.location.Address>? = geocoder.getFromLocation(lat, lng, 1)
+            val a = addrs?.firstOrNull()
+            val city = firstNonBlank(a?.locality, a?.subAdminArea, a?.adminArea)
+            val hood = firstNonBlank(
+                a?.subLocality,
+                a?.subAdminArea?.takeIf { !it.equals(city, ignoreCase = true) && !it.equals(a?.adminArea, ignoreCase = true) }
+            )
+            label = when {
+                hood != null && city != null && !hood.equals(city, ignoreCase = true) -> "$hood, $city"
+                hood != null -> hood
+                city != null -> city
+                else -> null
+            }
+        } catch (_: Throwable) { }
+        gpsPlaceLabel = label
+        gpsPlaceLat = lat; gpsPlaceLng = lng
+        return label ?: "--"
     }
 
     // ── background feeds ─────────────────────────────────────────────────────────────────────────────────────

@@ -6,6 +6,7 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -221,16 +222,28 @@ class ClimatePanelOverlay(
         val acOn = s != null && on(s.acCompressor) && !fanOnly
         val recircOn = s != null && on(s.recirc)
         val steeringOn = s != null && on(s.steeringHeat)
-        data class T(val label: String, val on: Boolean, val onClick: () -> Unit)
+        data class T(val label: String, val on: Boolean, val iconRes: Int? = null, val onClick: () -> Unit)
         val list = listOf(
             T("AUTO", autoOn) { send(VehicleCommand.climateSwitch(VehicleCommand.CLIMATE_SET_AUTO, s?.climateAuto != VehicleSnapshot.YES)) },
             T("SYNC", syncOn) { send(VehicleCommand.climateSwitch(VehicleCommand.CLIMATE_SET_SYNC, s?.sync != VehicleSnapshot.YES)) },
             T("A/C", acOn) { send(VehicleCommand.climateSwitch(VehicleCommand.CLIMATE_SET_FAN_ONLY, s?.acCompressor == VehicleSnapshot.YES && s?.ventOnly != VehicleSnapshot.YES)) },
-            T("RECIRC", recircOn) { send(VehicleCommand.climateSwitch(VehicleCommand.CLIMATE_SET_RECIRC, s?.recirc != VehicleSnapshot.YES)) },
+            T("", recircOn, R.drawable.ic_recirc) { send(VehicleCommand.climateSwitch(VehicleCommand.CLIMATE_SET_RECIRC, s?.recirc != VehicleSnapshot.YES)) },
             T("VENT ONLY", fanOnly) { send(VehicleCommand.climateSwitch(VehicleCommand.CLIMATE_SET_FAN_ONLY, s?.ventOnly != VehicleSnapshot.YES)) },
             T("VOLANTE", steeringOn) { send(VehicleCommand.climateSwitch(VehicleCommand.CLIMATE_SET_STEERING_HEAT, s?.steeringHeat != VehicleSnapshot.YES)) }
         )
         for (t in list) {
+            if (t.iconRes != null) {
+                val iv = ImageView(context).apply {
+                    setImageResource(t.iconRes)
+                    setColorFilter(if (t.on) look.accent else look.textMuted)
+                    setPadding(context.dp(14), context.dp(11), context.dp(14), context.dp(11))
+                    background = gradientBg(if (t.on) look.accentSoft else look.chipBg, 13f,
+                        if (t.on) LookResolver.withAlpha(look.accent, 0.35f) else LookResolver.withAlpha(look.text, 0.07f), 1f, context)
+                    setOnClickListener { t.onClick() }
+                }
+                toggles.addView(iv, LinearLayout.LayoutParams(0, context.dp(46), 1f).apply { marginEnd = context.dp(6) })
+                continue
+            }
             val b = context.textView(t.label, 10.5f, if (t.on) look.accent else look.textMuted, bold = t.on)
             b.pillButton(if (t.on) look.accentSoft else look.chipBg, if (t.on) look.accent else look.textMuted, 13f, 10, 10, 10.5f, t.on,
                 if (t.on) LookResolver.withAlpha(look.accent, 0.35f) else LookResolver.withAlpha(look.text, 0.07f))

@@ -156,6 +156,9 @@ class LauncherBar(context: Context, private val host: BarHost) : LinearLayout(co
                 if (drawable != null) {
                     setImageDrawable(drawable)
                     setPadding(context.dp(9), context.dp(9), context.dp(9), context.dp(9))
+                } else if (entry == "od" || entry == "overdrive") {
+                    setImageResource(R.drawable.ic_overdrive)
+                    setPadding(context.dp(9), context.dp(9), context.dp(9), context.dp(9))
                 } else {
                     setImageResource(R.drawable.ic_apps)
                     setColorFilter(look.text)
@@ -230,38 +233,44 @@ class LauncherBar(context: Context, private val host: BarHost) : LinearLayout(co
 
         tempKey(true)
 
-        // fan key
+        // fan key: same pill as temperature, with arrows to step fan speed and a fan icon + level
         val fanOn = s?.climateOn == VehicleSnapshot.YES
         val fanText = when {
-            s == null -> "Vent"
-            s.fanLevel == VehicleSnapshot.UNKNOWN -> "Vent"
-            s.climateAuto == VehicleSnapshot.YES -> "A"
+            s == null || s.fanLevel == VehicleSnapshot.UNKNOWN -> "--"
             else -> s.fanLevel.toString()
         }
-        val fanKey = context.textView("Vent\n$fanText", 9.5f, if (fanOn) look.accent else look.textMuted, bold = true).apply {
-            gravity = Gravity.CENTER
-            setLineSpacing(0f, 0.95f)
-            includeFontPadding = false
+        val fanColor = if (fanOn) look.accent else look.text
+        val fanBox = context.horizontalRow()
+        val fanL = context.textView("\u2039", 18f, look.textMuted).apply {
+            setPadding(context.dp(5), context.dp(4), context.dp(5), context.dp(4))
+            setOnClickListener { host.barClimate("fan_down") }
         }
-        styleKey(fanKey, look, key, highlight = fanOn)
-        fanKey.setOnClickListener { host.barClimate("fan_cycle") }
-        fanKey.setOnLongClickListener { host.barOpenClimatePanel(); true }
-        parent.addView(fanKey, LayoutParams(key, key).apply { marginEnd = context.dp(5) })
+        val fanMid = context.horizontalRow().apply {
+            setOnClickListener { host.barOpenClimatePanel() }
+            setOnLongClickListener { host.barOpenClimatePanel(); true }
+        }
+        val fanIcon = ImageView(context).apply {
+            setImageResource(R.drawable.ic_fan)
+            setColorFilter(fanColor)
+            setPadding(context.dp(2), context.dp(2), context.dp(2), context.dp(2))
+        }
+        val fanVal = context.textView(fanText, if (largeKey) 17f else 15f, fanColor, bold = true).apply {
+            setPadding(context.dp(1), context.dp(4), context.dp(2), context.dp(4))
+            setOnClickListener { host.barOpenClimatePanel() }
+        }
+        fanMid.addView(fanIcon, LayoutParams(context.dp(22), context.dp(22)))
+        fanMid.addView(fanVal, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        val fanR = context.textView("\u203A", 18f, look.textMuted).apply {
+            setPadding(context.dp(5), context.dp(4), context.dp(5), context.dp(4))
+            setOnClickListener { host.barClimate("fan_up") }
+        }
+        fanBox.addView(fanL, LayoutParams(LayoutParams.WRAP_CONTENT, key))
+        fanBox.addView(fanMid, LayoutParams(LayoutParams.WRAP_CONTENT, key))
+        fanBox.addView(fanR, LayoutParams(LayoutParams.WRAP_CONTENT, key))
+        fanBox.background = gradientBg(LookResolver.chipFill(look, 0.4f), 13f, LookResolver.withAlpha(look.text, 0.06f), 1f, context)
+        parent.addView(fanBox, LayoutParams(LayoutParams.WRAP_CONTENT, key).apply { marginEnd = context.dp(5) })
 
         if (profile != "minimal") {
-            val seatMode = cfg.seatKeys
-            val useVent = seatMode == "ventilation" || seatMode == "vent"
-            val seatLevel = if (useVent) (s?.seatVent?.getOrNull(0) ?: 0) else (s?.seatHeat?.getOrNull(0) ?: 0)
-            if (seatMode != "off" && seatMode != "none") {
-                val seatOn = seatLevel > 0
-                val seatKey = context.textView(if (useVent) "Cool\n$seatLevel" else "Heat\n$seatLevel", 9.5f, if (seatOn) look.accent else look.textMuted, bold = true).apply {
-                    gravity = Gravity.CENTER; setLineSpacing(0f, 0.95f); includeFontPadding = false
-                }
-                styleKey(seatKey, look, key, highlight = seatOn)
-                seatKey.setOnClickListener { host.barClimate("seat_cycle") }
-                seatKey.setOnLongClickListener { host.barOpenClimatePanel(); true }
-                parent.addView(seatKey, LayoutParams(key, key).apply { marginEnd = context.dp(5) })
-            }
             val defrostOn = s?.defrostFront == VehicleSnapshot.YES
             val defKey = context.textView("Def\n\u25E2", 9.5f, if (defrostOn) look.accent else look.textMuted, bold = true).apply {
                 gravity = Gravity.CENTER; setLineSpacing(0f, 0.95f); includeFontPadding = false
@@ -273,11 +282,14 @@ class LauncherBar(context: Context, private val host: BarHost) : LinearLayout(co
         }
         if (profile == "full") {
             val recircOn = s?.recirc == VehicleSnapshot.YES
-            val recKey = context.textView("Rec", 10f, if (recircOn) look.accent else look.textMuted, bold = true).apply {
-                gravity = Gravity.CENTER; includeFontPadding = false
+            val recKey = ImageView(context).apply {
+                setImageResource(R.drawable.ic_recirc)
+                setColorFilter(if (recircOn) look.accent else look.textMuted)
+                setPadding(context.dp(10), context.dp(10), context.dp(10), context.dp(10))
             }
             styleKey(recKey, look, key, highlight = recircOn)
             recKey.setOnClickListener { host.barClimate("recirc") }
+            recKey.setOnLongClickListener { host.barOpenClimatePanel(); true }
             parent.addView(recKey, LayoutParams(key, key).apply { marginEnd = context.dp(5) })
             val rearDef = s?.defrostRear == VehicleSnapshot.YES
             val rearKey = context.textView("Rear", 9.5f, if (rearDef) look.accent else look.textMuted, bold = true).apply {

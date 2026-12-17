@@ -756,7 +756,7 @@ class SystemBarController(
             ClimateSheetPainter.drawSheet(
                 c, slot.width, slot.height, slot.dpi,
                 context.resources.configuration.fontScale,
-                lk, snap, cfg, pressedSheetKey, sheetHits, sheetActions
+                context, lk, snap, cfg, pressedSheetKey, sheetHits, sheetActions
             )
         }
     }
@@ -1195,6 +1195,7 @@ class SystemBarController(
                 return icon to label
             } catch (_: Throwable) {}
         }
+        if (canonical == "od") return context.getDrawable(R.drawable.ic_overdrive) to roleLabel
         return null to roleLabel
     }
 }

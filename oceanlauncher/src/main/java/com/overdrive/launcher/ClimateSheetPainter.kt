@@ -1,15 +1,19 @@
 package com.overdrive.launcher
 
+import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import com.overdrive.rails.VehicleCommand
 import com.overdrive.rails.VehicleSnapshot
 import java.util.Locale
 import kotlin.math.max
+import kotlin.math.min
 
 /** Canvas renderer for the expanded climate sheet (BarContract.SURFACE_SHEET) shown above any app. */
 object ClimateSheetPainter {
@@ -43,12 +47,24 @@ object ClimateSheetPainter {
     }
     private fun on(v: Int) = v == VehicleSnapshot.YES
 
+    private fun drawIcon(c: Canvas, context: Context?, res: Int, rect: RectF, color: Int) {
+        if (context == null) return
+        try {
+            val d = context.getDrawable(res) ?: return
+            val dr: Drawable = d.mutate()
+            dr.colorFilter = PorterDuffColorFilter(color, PorterDuff.Mode.SRC_IN)
+            dr.setBounds(rect.left.toInt(), rect.top.toInt(), rect.right.toInt(), rect.bottom.toInt())
+            dr.draw(c)
+        } catch (_: Throwable) {}
+    }
+
     fun drawSheet(
         c: Canvas,
         w: Int,
         h: Int,
         dpi: Int,
         fontScale: Float,
+        context: Context?,
         look: ResolvedLook,
         snap: VehicleSnapshot?,
         cfg: BarConfig,
@@ -143,7 +159,7 @@ object ClimateSheetPainter {
             c.drawRoundRect(rect, u * 18f, u * 18f, stroke(cardStroke, max(1f, u)))
         }
 
-        fun button(rect: RectF, label: String, active: Boolean, key: String, onClick: () -> Unit, activeColor: Int = look.accent, textSize: Float = 11f) {
+        fun button(rect: RectF, label: String, active: Boolean, key: String, onClick: () -> Unit, activeColor: Int = look.accent, textSize: Float = 11f, iconRes: Int? = null) {
             val pressed = pressedKey == key
             val fillColor = when {
                 pressed && active -> LookResolver.withAlpha(activeColor, 0.34f)
@@ -155,8 +171,15 @@ object ClimateSheetPainter {
             val radius = u * 12f
             c.drawRoundRect(rect, radius, radius, fill(fillColor))
             c.drawRoundRect(rect, radius, radius, stroke(strokeColor, max(1f, u)))
-            val p = paint(textSize, if (active) activeColor else look.text, active, dim, Paint.Align.CENTER)
-            c.drawText(label, rect.centerX(), baseY(p, rect.centerY()), p)
+            if (iconRes != null) {
+                val color = if (active) activeColor else look.text
+                val size = min(rect.height() * 0.56f, rect.width() * 0.42f)
+                drawIcon(c, context, iconRes,
+                    RectF(rect.centerX() - size / 2f, rect.centerY() - size / 2f, rect.centerX() + size / 2f, rect.centerY() + size / 2f), color)
+            } else {
+                val p = paint(textSize, if (active) activeColor else look.text, active, dim, Paint.Align.CENTER)
+                c.drawText(label, rect.centerX(), baseY(p, rect.centerY()), p)
+            }
             hits.add(BarHit(RectF(rect), key, onClick))
         }
 
@@ -289,7 +312,7 @@ object ClimateSheetPainter {
         val acOn = s != null && on(s.acCompressor) && !fanOnly
         val recircOn = s != null && on(s.recirc)
         val steeringOn = s != null && on(s.steeringHeat)
-        data class Toggle(val label: String, val active: Boolean, val key: String, val fn: () -> Unit)
+        data class Toggle(val label: String, val active: Boolean, val key: String, val iconRes: Int? = null, val fn: () -> Unit)
         val toggles = listOf(
             Toggle("AUTO", autoOn, "sheet:auto") {
                 actions.command(VehicleCommand.climateSwitch(VehicleCommand.CLIMATE_SET_AUTO, s?.climateAuto != VehicleSnapshot.YES))
@@ -301,7 +324,7 @@ object ClimateSheetPainter {
                 actions.command(VehicleCommand.climateSwitch(VehicleCommand.CLIMATE_SET_FAN_ONLY,
                     s?.acCompressor == VehicleSnapshot.YES && s?.ventOnly != VehicleSnapshot.YES))
             },
-            Toggle("RECIRC", recircOn, "sheet:recirc") {
+            Toggle("", recircOn, "sheet:recirc", R.drawable.ic_recirc) {
                 actions.command(VehicleCommand.climateSwitch(VehicleCommand.CLIMATE_SET_RECIRC, s?.recirc != VehicleSnapshot.YES))
             },
             Toggle("VENT ONLY", fanOnly, "sheet:vent") {
@@ -316,7 +339,7 @@ object ClimateSheetPainter {
         for ((i, t) in toggles.withIndex()) {
             val l = innerL + i * (togW + togGap)
             val rect = RectF(l, y3, l + togW, y3 + h3)
-            button(rect, t.label, t.active, t.key, t.fn, textSize = 10.5f)
+            button(rect, t.label, t.active, t.key, t.fn, textSize = 10.5f, iconRes = t.iconRes)
         }
 
         // ── row 4: seats and defrosts ─────────────────────────────────────────────────────────────────────────────

@@ -223,39 +223,40 @@ object SystemBarPainter {
         }
         addTempItem(true)
 
-        val fanOn = snap?.climateOn == VehicleSnapshot.YES
-        val fanText = when {
-            snap == null -> "Vent"
-            snap.fanLevel == VehicleSnapshot.UNKNOWN -> "Vent"
-            snap.climateAuto == VehicleSnapshot.YES -> "A"
-            else -> snap.fanLevel.toString()
-        }
-        climateItems.add(CItem(key, "climate:fan_cycle") { cv, rect, pressed ->
-            drawKeyBg(cv, rect,
-                if (fanOn) LookResolver.withAlpha(look.accent, 0.18f) else LookResolver.chipFill(look, 0.55f),
-                if (fanOn) LookResolver.withAlpha(look.accent, 0.55f) else LookResolver.withAlpha(look.text, 0.07f),
-                if (key >= d * 47f) d * 15f else d * 13f, pressed, look)
-            val p = paint(9.5f, if (fanOn) look.accent else look.textMuted, true, dim)
-            drawTwoLine(cv, "Vent", fanText, rect.centerX(), cy, p)
-            hits.add(BarHit(RectF(rect), "climate:fan_cycle", { actions.climate("fan_cycle") }, { actions.openClimate() }))
-        })
-
-        val profile = cfg.climate
-        val seatMode = cfg.seatKeys
-        val useVent = seatMode == "ventilation" || seatMode == "vent"
-        if (profile != "minimal" && seatMode != "off" && seatMode != "none") {
-            val seatLevel = if (useVent) (snap?.seatVent?.getOrNull(0) ?: 0) else (snap?.seatHeat?.getOrNull(0) ?: 0)
-            val seatOn = seatLevel > 0
-            climateItems.add(CItem(key, "climate:seat_cycle") { cv, rect, pressed ->
-                drawKeyBg(cv, rect,
-                    if (seatOn) LookResolver.withAlpha(look.accent, 0.18f) else LookResolver.chipFill(look, 0.55f),
-                    if (seatOn) LookResolver.withAlpha(look.accent, 0.55f) else LookResolver.withAlpha(look.text, 0.07f),
-                    if (key >= d * 47f) d * 15f else d * 13f, pressed, look)
-                val p = paint(9.5f, if (seatOn) look.accent else look.textMuted, true, dim)
-                drawTwoLine(cv, if (useVent) "Cool" else "Heat", seatLevel.toString(), rect.centerX(), cy, p)
-                hits.add(BarHit(RectF(rect), "climate:seat_cycle", { actions.climate("seat_cycle") }, { actions.openClimate() }))
+        fun addFanItem() {
+            val fanOn = snap?.climateOn == VehicleSnapshot.YES
+            val fanText = when {
+                snap == null || snap.fanLevel == VehicleSnapshot.UNKNOWN -> "--"
+                else -> snap.fanLevel.toString()
+            }
+            val iconSize = if (largeKey) d * 20f else d * 18f
+            val iconGap = d * 4f
+            val numW = tempValPaint.measureText(fanText)
+            val valueW = max(d * 44f, iconSize + iconGap + numW + valPad)
+            val width = chevW * 2f + valueW
+            val color = if (fanOn) look.accent else look.text
+            climateItems.add(CItem(width, "climate:fan_up") { cv, rect, pressed ->
+                drawKeyBg(cv, rect, LookResolver.chipFill(look, 0.40f), LookResolver.withAlpha(look.text, 0.06f), d * 13f, false, look)
+                val lc = RectF(rect.left, rect.top, rect.left + chevW, rect.bottom)
+                val rc = RectF(rect.right - chevW, rect.top, rect.right, rect.bottom)
+                cv.drawText("\u2039", lc.centerX(), centeredBaseline(chevPaint, lc.centerY()), chevPaint)
+                cv.drawText("\u203A", rc.centerX(), centeredBaseline(chevPaint, rc.centerY()), chevPaint)
+                val contentW = iconSize + iconGap + numW
+                val startX = rect.centerX() - contentW / 2f
+                val top = cy - iconSize / 2f
+                val icon = context.getDrawable(R.drawable.ic_fan)
+                if (icon != null) drawDrawable(cv, icon, RectF(startX, top, startX + iconSize, top + iconSize), color)
+                val p = paint(if (largeKey) 17f else 15f, color, true, dim, Paint.Align.LEFT)
+                cv.drawText(fanText, startX + iconSize + iconGap, centeredBaseline(p, cy), p)
+                hits.add(BarHit(RectF(lc), "climate:fan_down", { actions.climate("fan_down") }))
+                hits.add(BarHit(RectF(rc), "climate:fan_up", { actions.climate("fan_up") }))
+                hits.add(BarHit(RectF(rect.left + chevW, rect.top, rect.right - chevW, rect.bottom), "climate:open_fan", { actions.openClimate() }))
             })
         }
+
+        addFanItem()
+
+        val profile = cfg.climate
         if (profile != "minimal") {
             val defOn = snap?.defrostFront == VehicleSnapshot.YES
             climateItems.add(CItem(key, "climate:defrost_front") { cv, rect, pressed ->
@@ -275,8 +276,15 @@ object SystemBarPainter {
                     if (recOn) LookResolver.withAlpha(look.accent, 0.18f) else LookResolver.chipFill(look, 0.55f),
                     if (recOn) LookResolver.withAlpha(look.accent, 0.55f) else LookResolver.withAlpha(look.text, 0.07f),
                     if (key >= d * 47f) d * 15f else d * 13f, pressed, look)
-                val p = paint(10f, if (recOn) look.accent else look.textMuted, true, dim, Paint.Align.CENTER)
-                cv.drawText("Rec", rect.centerX(), centeredBaseline(p, cy), p)
+                val icon = context.getDrawable(R.drawable.ic_recirc)
+                if (icon != null) {
+                    val in1 = d * 9f
+                    drawDrawable(cv, icon, RectF(rect.left + in1, rect.top + in1, rect.right - in1, rect.bottom - in1),
+                        if (recOn) look.accent else look.text)
+                } else {
+                    val p = paint(10f, if (recOn) look.accent else look.textMuted, true, dim, Paint.Align.CENTER)
+                    cv.drawText("Rec", rect.centerX(), centeredBaseline(p, cy), p)
+                }
                 hits.add(BarHit(RectF(rect), "climate:recirc", { actions.climate("recirc") }, { actions.openClimate() }))
             })
             val rearDef = snap?.defrostRear == VehicleSnapshot.YES
@@ -365,10 +373,12 @@ object SystemBarPainter {
                 val in1 = d * 9f
                 drawDrawable(c, dr, RectF(rect.left + in1, rect.top + in1, rect.right - in1, rect.bottom - in1), null)
             } else {
-                val icon = context.getDrawable(R.drawable.ic_apps)
+                val isOd = rawEntry == "od" || rawEntry == "overdrive"
+                val icon = context.getDrawable(if (isOd) R.drawable.ic_overdrive else R.drawable.ic_apps)
                 if (icon != null) {
-                    val in1 = d * 11f
-                    drawDrawable(c, icon, RectF(rect.left + in1, rect.top + in1, rect.right - in1, rect.bottom - in1), look.text)
+                    val in1 = if (isOd) d * 9f else d * 11f
+                    drawDrawable(c, icon, RectF(rect.left + in1, rect.top + in1, rect.right - in1, rect.bottom - in1),
+                        if (isOd) null else look.text)
                 }
             }
             hits.add(BarHit(RectF(rect), hitKey, { actions.dock(rawEntry) }, { actions.dockLong(rawEntry) }))

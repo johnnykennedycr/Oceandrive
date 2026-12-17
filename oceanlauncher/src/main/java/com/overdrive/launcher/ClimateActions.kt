@@ -30,6 +30,17 @@ object ClimateActions {
                     send(VehicleCommand(VehicleCommand.CLIMATE_SET_FAN).also { it.intArg = next })
                 }
             }
+            "fan_up" -> {
+                val cur = if (s == null || s.fanLevel == VehicleSnapshot.UNKNOWN) 0 else s.fanLevel
+                val next = (cur + 1).coerceAtMost(7)
+                if (s == null || s.climateOn != VehicleSnapshot.YES) send(VehicleCommand.climateOn(Float.NaN))
+                send(VehicleCommand(VehicleCommand.CLIMATE_SET_FAN).also { it.intArg = next })
+            }
+            "fan_down" -> {
+                val cur = if (s == null || s.fanLevel == VehicleSnapshot.UNKNOWN) 0 else s.fanLevel
+                val next = (cur - 1).coerceAtLeast(0)
+                send(VehicleCommand(VehicleCommand.CLIMATE_SET_FAN).also { it.intArg = next })
+            }
             "seat_cycle" -> {
                 val vent = cfg.seatKeys == "ventilation" || cfg.seatKeys == "vent"
                 val cur = if (vent) (s?.seatVent?.getOrNull(0) ?: 0) else (s?.seatHeat?.getOrNull(0) ?: 0)
