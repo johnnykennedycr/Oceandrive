@@ -280,6 +280,10 @@ class LauncherBackgroundView(context: Context) : View(context) {
     private var nightDarken = true
     private var start = SystemClock.uptimeMillis()
     private val tmp = RectF()
+    private var baseKey = ""
+    private var baseShaders: Array<Shader>? = null
+    private var animScheduled = false
+    private val animTick = Runnable { animScheduled = false; invalidate() }
 
     fun update(look: ResolvedLook, kind: WallpaperChoice, photoPath: String?, dim: Float, nightDarken: Boolean, animated: Boolean) {
         this.look = look
@@ -287,6 +291,10 @@ class LauncherBackgroundView(context: Context) : View(context) {
         this.dim = dim.coerceIn(0f, 0.8f)
         this.nightDarken = nightDarken
         this.animated = animated
+        if (!animated) {
+            removeCallbacks(animTick)
+            animScheduled = false
+        }
         val w = width.coerceAtLeast(resources.displayMetrics.widthPixels)
         val h = height.coerceAtLeast(resources.displayMetrics.heightPixels)
         val key = "${photoPath ?: ""}:${w}x$h"
@@ -302,7 +310,17 @@ class LauncherBackgroundView(context: Context) : View(context) {
     fun setAnimated(animated: Boolean) {
         if (this.animated == animated) return
         this.animated = animated
+        if (!animated) {
+            removeCallbacks(animTick)
+            animScheduled = false
+        }
         invalidate()
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(animTick)
+        animScheduled = false
+        super.onDetachedFromWindow()
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -312,12 +330,29 @@ class LauncherBackgroundView(context: Context) : View(context) {
         if (p == null) {
             canvas.drawColor(0xFF05100D.toInt()); return
         }
-        // Base gradient
-        paint.shader = LinearGradient(0f, 0f, 0f, h, intArrayOf(p.bgTop, p.bgBottom), floatArrayOf(0f, 1f), Shader.TileMode.CLAMP)
+        // Base gradients are cached: onDraw can run for the animated wallpaper.
+        val key = "${p.bgTop}:${p.bgBottom}:${p.accent}:${p.night}:${p.isLight}:${w.toInt()}x${h.toInt()}"
+        if (key != baseKey || baseShaders == null) {
+            baseKey = key
+            baseShaders = arrayOf(
+                LinearGradient(0f, 0f, 0f, h, intArrayOf(p.bgTop, p.bgBottom), floatArrayOf(0f, 1f), Shader.TileMode.CLAMP),
+                RadialGradient(
+                    if (p.night) w * 0.30f else w * 0.34f, if (p.night) h * 0.52f else h * 0.48f,
+                    max(w, h) * if (p.night) 0.65f else 0.60f,
+                    intArrayOf(
+                        withAlpha(p.accent, if (p.night) (if (p.isLight) 0.10f else 0.15f) else 0.12f),
+                        Color.TRANSPARENT
+                    ),
+                    floatArrayOf(0f, 1f), Shader.TileMode.CLAMP
+                )
+            )
+        }
+        val shaders = baseShaders!!
+        paint.shader = shaders[0]
         canvas.drawRect(0f, 0f, w, h, paint)
-        paint.shader = null
 
         if (kind == WallpaperChoice.PHOTO && bg != null) {
+            paint.shader = null
             val b = bg!!
             tmp.set(0f, 0f, w, h)
             canvas.drawBitmap(b, null, tmp, null)
@@ -331,14 +366,10 @@ class LauncherBackgroundView(context: Context) : View(context) {
 
         // Studio / animated ambient scene.
         val t = if (animated) ((SystemClock.uptimeMillis() - start) / 1000f) else 0f
+        paint.shader = shaders[1]
+        canvas.drawRect(0f, 0f, w, h, paint)
+        paint.shader = null
         if (p.night) {
-            paint.shader = RadialGradient(
-                w * 0.30f, h * 0.52f, max(w, h) * 0.65f,
-                intArrayOf(withAlpha(p.accent, if (p.isLight) 0.10f else 0.15f), Color.TRANSPARENT),
-                floatArrayOf(0f, 1f), Shader.TileMode.CLAMP
-            )
-            canvas.drawRect(0f, 0f, w, h, paint)
-            paint.shader = null
             // faint floor ellipse under the car
             stroke.color = withAlpha(p.accent, if (p.isLight) 0.20f else 0.28f)
             stroke.strokeWidth = 1.5f * resources.displayMetrics.density
@@ -348,13 +379,6 @@ class LauncherBackgroundView(context: Context) : View(context) {
             tmp.inset(w * 0.04f, h * 0.02f)
             canvas.drawOval(tmp, stroke)
         } else {
-            paint.shader = RadialGradient(
-                w * 0.34f, h * 0.48f, max(w, h) * 0.60f,
-                intArrayOf(withAlpha(p.accent, 0.12f), Color.TRANSPARENT),
-                floatArrayOf(0f, 1f), Shader.TileMode.CLAMP
-            )
-            canvas.drawRect(0f, 0f, w, h, paint)
-            paint.shader = null
             stroke.color = withAlpha(0xFF000000.toInt(), 0.10f)
             stroke.strokeWidth = 1.5f * resources.displayMetrics.density
             tmp.set(w * 0.04f, h * 0.71f, w * 0.62f, h * 0.84f)
@@ -369,7 +393,11 @@ class LauncherBackgroundView(context: Context) : View(context) {
                 intArrayOf(withAlpha(p.accent, 0.16f), Color.TRANSPARENT), floatArrayOf(0f, 1f), Shader.TileMode.CLAMP)
             canvas.drawRect(cx - r, cy - r, cx + r, cy + r, paint)
             paint.shader = null
-            postInvalidateOnAnimation()
+            // The drift is very slow; ~15 fps is plenty and keeps the full-screen paint cheap.
+            if (!animScheduled) {
+                animScheduled = true
+                postDelayed(animTick, 66L)
+            }
         }
         if (dim > 0f) canvas.drawColor(withAlphaInt(0x000000, dim))
     }

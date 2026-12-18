@@ -66,6 +66,9 @@ class CarHeroView(context: Context) : FrameLayout(context) {
     private var lastHazard = false
     private var lastFogFront = false
     private var lastFogRear = false
+    private var lastLookKey = ""
+    private var lastThemeSig = ""
+    private var lastDriveSig = ""
 
     init {
         clipChildren = true
@@ -198,7 +201,9 @@ class CarHeroView(context: Context) : FrameLayout(context) {
         o.put("transparent", transparent)
         val js = "window.setTheme(${o});" + if (forceModel) {
             "window.setCar(${JSONObject.quote(modelId)}, ${JSONObject.quote(colorHex)});"
-        } else "window.setColor(${JSONObject.quote(colorHex)});"
+        } else ""
+        if (js == lastThemeSig) return
+        lastThemeSig = js
         eval(js)
     }
 
@@ -234,19 +239,32 @@ class CarHeroView(context: Context) : FrameLayout(context) {
         o.put("reverse", lastGear == VehicleSnapshot.GEAR_R)
         o.put("charging", lastCharging)
         o.put("steer", if (liveAnimations) lastSteer.toDouble() else 0.0)
-        eval("window.setDrive(${o});")
+        val js = "window.setDrive(${o});"
+        if (js == lastDriveSig) return
+        lastDriveSig = js
+        eval(js)
     }
 
     fun setLook(look: ResolvedLook, animations: Boolean) {
+        val nowTransparent = look.glassLook != com.overdrive.app.overlay.glass.GlassThemeSpec.Look.CLEAR
+        val p = toDashPalette(look)
+        val key = "${if (animations) 1 else 0}|$nowTransparent|$p"
+        if (key == lastLookKey) {
+            this.look = look
+            return
+        }
+        lastLookKey = key
         this.look = look
         this.liveAnimations = animations
-        this.transparent = look.glassLook != com.overdrive.app.overlay.glass.GlassThemeSpec.Look.CLEAR
-        palette = toDashPalette(look)
-        fallback.setPalette(palette)
-        pushTheme(forceModel = false)
-        val bg = if (transparent) Color.TRANSPARENT else look.bgTop
-        web.setBackgroundColor(bg)
+        this.transparent = nowTransparent
+        palette = p
+        fallback.setPalette(p)
         applyChipColors(look)
+        if (webReady) {
+            pushTheme(forceModel = false)
+            val bg = if (transparent) Color.TRANSPARENT else look.bgTop
+            web.setBackgroundColor(bg)
+        }
         invalidate()
     }
 
@@ -271,10 +289,7 @@ class CarHeroView(context: Context) : FrameLayout(context) {
         }
         if (paintArgb != 0) {
             val hex = colorHex(paintArgb)
-            if (hex != colorHex) {
-                colorHex = hex
-                if (webReady) eval("window.setColor(${JSONObject.quote(colorHex)});")
-            }
+            if (hex != colorHex) colorHex = hex
         }
         if (snap != null) {
             lastSpeed = if (snap.speedKmh.isNaN()) 0f else snap.speedKmh
@@ -303,12 +318,14 @@ class CarHeroView(context: Context) : FrameLayout(context) {
                     snap.windowPct.any { it > 0 } -> " · vidros abertos"
                     else -> " · vidros fechados"
                 }
-                lockChip.text = "$lockWord$winWord"
-                mirrorChip.text = when (snap.mirrorsFolded) {
+                val lockText = "$lockWord$winWord"
+                if (lockChip.text.toString() != lockText) lockChip.text = lockText
+                val mirrorText = when (snap.mirrorsFolded) {
                     VehicleSnapshot.YES -> "Espelhos recolhidos"
                     VehicleSnapshot.NO -> "Espelhos abertos"
                     else -> "Espelhos --"
                 }
+                if (mirrorChip.text.toString() != mirrorText) mirrorChip.text = mirrorText
                 val kpa = snap.tyreKpa
                 val unit = prefsTyreUnit ?: "bar"
                 fun fmt(v: Int): String {
@@ -320,12 +337,15 @@ class CarHeroView(context: Context) : FrameLayout(context) {
                     }
                 }
                 val suffix = when (unit) { "psi" -> " psi"; "kpa" -> " kPa"; else -> " bar" }
-                tyresLeft.visibility = if (kpa.any { it > 0 && it != VehicleSnapshot.UNKNOWN }) View.VISIBLE else View.GONE
-                tyresRight.visibility = tyresLeft.visibility
-                tyresLeft.text = "FL ${fmt(kpa.getOrElse(0) { -1 })} · FR ${fmt(kpa.getOrElse(1) { -1 })}$suffix"
-                tyresRight.text = "RL ${fmt(kpa.getOrElse(2) { -1 })} · RR ${fmt(kpa.getOrElse(3) { -1 })}$suffix"
+                val tyresVisible = if (kpa.any { it > 0 && it != VehicleSnapshot.UNKNOWN }) View.VISIBLE else View.GONE
+                if (tyresLeft.visibility != tyresVisible) tyresLeft.visibility = tyresVisible
+                if (tyresRight.visibility != tyresVisible) tyresRight.visibility = tyresVisible
+                val leftText = "FL ${fmt(kpa.getOrElse(0) { -1 })} · FR ${fmt(kpa.getOrElse(1) { -1 })}$suffix"
+                val rightText = "RL ${fmt(kpa.getOrElse(2) { -1 })} · RR ${fmt(kpa.getOrElse(3) { -1 })}$suffix"
+                if (tyresLeft.text.toString() != leftText) tyresLeft.text = leftText
+                if (tyresRight.text.toString() != rightText) tyresRight.text = rightText
             }
-            fallback.setState(lastGear, lastLeft, lastRight, false, false, lastCharging)
+            if (!webReady) fallback.setState(lastGear, lastLeft, lastRight, false, false, lastCharging)
         }
     }
 
@@ -394,6 +414,7 @@ class HomePaneView(context: Context) : FrameLayout(context) {
     }
     var hasPane = false
         private set
+    private var paletteLook: ResolvedLook? = null
 
     private fun dp(v: Int): Int = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
 
@@ -408,6 +429,8 @@ class HomePaneView(context: Context) : FrameLayout(context) {
     }
 
     fun setPalette(look: ResolvedLook) {
+        if (paletteLook === look) return
+        paletteLook = look
         fallback.setPalette(CarHeroView.toDashPalette(look))
         hint.setTextColor(look.text)
         hint.background = GradientDrawable().apply {

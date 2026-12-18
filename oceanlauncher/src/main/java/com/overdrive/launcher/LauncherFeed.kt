@@ -84,6 +84,8 @@ class LauncherFeed(private val board: GlassDataBoard, private val phone: PhoneDa
     var onWeatherChanged: (() -> Unit)? = null
     var onValuesChanged: (() -> Unit)? = null
     private var calibratedRangeKm: Int? = null
+    private var lastCardSig: String = ""
+    private var weatherPlace: String? = null
     val summaryCalibratedRangeKm: Int? get() = calibratedRangeKm
 
     // ── Summary fields ──────────────────────────────────────────────────────────────────────────────────────
@@ -151,6 +153,7 @@ class LauncherFeed(private val board: GlassDataBoard, private val phone: PhoneDa
 
     /** Called on the main thread when a summary poll succeeds. */
     fun applySummary(json: JSONObject, atMs: Long = System.currentTimeMillis()) {
+        val oldPlace = envPlace
         summary = json
         summaryAt = atMs
         online = true
@@ -158,6 +161,10 @@ class LauncherFeed(private val board: GlassDataBoard, private val phone: PhoneDa
         board.offline = false
         board.readingsAtMs = atMs
         rebuildCards()
+        if (envPlace != oldPlace || weather == null) {
+            rebuildWeather()
+            board.publish()
+        }
         updateMode()
         onSummaryChanged?.invoke(json)
     }
@@ -171,14 +178,23 @@ class LauncherFeed(private val board: GlassDataBoard, private val phone: PhoneDa
 
     /** Called on the main thread with a merged rails snapshot (copy to keep). */
     fun applySnapshot(s: VehicleSnapshot) {
-        lastSnapshot = s.copy()
-        if (!online && s.live) {
+        val copy = s.copy()
+        lastSnapshot = copy
+        var dirty = false
+        if (!online && copy.live) {
             online = true
             board.live = true
+            dirty = true
         }
-        rebuildCards()
-        updateMode()
-        onSnapshotChanged?.invoke(lastSnapshot)
+        // Speed alone changes at up to 20 Hz while driving and none of the cards show it (the live sample does):
+        // only rebuild the card slots when a field they actually read changed.
+        if (cardSignature(copy) != lastCardSig) {
+            rebuildCards()
+            updateMode()
+            dirty = false
+        }
+        if (dirty) board.publish()
+        onSnapshotChanged?.invoke(copy)
     }
 
     fun applyWeather(json: JSONObject?) {
@@ -202,7 +218,8 @@ class LauncherFeed(private val board: GlassDataBoard, private val phone: PhoneDa
 
     fun applyApps(a: CardApps) {
         apps = a
-        rebuildCards()
+        rebuildAppsAndPlaces()
+        board.publish()
     }
 
     fun appLabel(pkg: String): String? = apps.apps[pkg]?.label
@@ -549,16 +566,42 @@ class LauncherFeed(private val board: GlassDataBoard, private val phone: PhoneDa
             if (kpa.any { it != NONE }) board.setCard(CardKeys.TYRES, CardTyres(kpa, IntArray(4) { NONE }, states, tyreUnitIndex()))
         }
 
-        // Places / nav
+        // Media / phone / apps / weather have their own feeds; only snapshot fields go in the signature.
+        board.publish()
+        lastCardSig = cardSignature(s)
+    }
+
+    private fun cardSignature(s: VehicleSnapshot?): String = buildString {
+        append(seatKeyMode).append('|').append(tyreUnit).append('|').append(miles)
+        if (s == null) return@buildString
+        append('|').append(s.gear).append(',').append(s.ready).append(',').append(s.acc).append(',')
+        append(s.powerLevel).append(',').append(if (s.speedKmh > 1f) 1 else 0).append(',')
+        append(s.socPct).append(',').append(s.rangeKm).append(',').append(s.elecRangeKm).append(',')
+        append(s.fuelRangeKm).append(',').append(s.fuelPct).append(',').append(s.phev).append(',')
+        append(s.chargeState).append(',').append(s.chargeKw).append(',').append(s.chargeTargetPct).append(',')
+        append(s.chargeEtaMin).append(',').append(s.chargeDc).append(',').append(s.cellMinV).append(',')
+        append(s.cellMaxV).append(',').append(s.packTempC).append(',').append(s.sohPct).append(',')
+        append(s.aux12V).append('|').append(s.locked).append(',').append(s.lockScope).append(',')
+        append(s.doorsOpen).append(',').append(s.doorsKnown).append(',').append(s.windowPct.contentToString()).append(',')
+        append(s.bootOpen).append(',').append(s.chargePortOpen).append(',').append(s.mirrorsFolded).append('|')
+        append(s.tyreKpa.contentToString()).append(',').append(s.tyreTempC.contentToString()).append(',')
+        append(s.tyreState.contentToString()).append('|')
+        append(s.climateOn).append(',').append(s.climateAuto).append(',').append(s.driverTempC).append(',')
+        append(s.passengerTempC).append(',').append(s.cabinTempC).append(',').append(s.outsideTempC).append(',')
+        append(s.fanLevel).append(',').append(s.seatHeat.contentToString()).append(',')
+        append(s.seatVent.contentToString()).append(',').append(s.steeringHeat).append(',')
+        append(s.defrostFront).append(',').append(s.defrostRear).append(',').append(s.recirc).append(',')
+        append(s.sync).append(',').append(s.seatHeatFitted.contentToString()).append(',')
+        append(s.seatVentFitted.contentToString()).append('|')
+        append(s.accActive).append(',').append(s.accSetKmh).append(',').append(s.speedLimitKmh).append('|')
+        append(s.sentryArmed).append(',').append(s.sentryEventsToday).append(',').append(s.sentryLastEventKind).append(',')
+        append(s.sentryLastEventAtMs).append(',').append(s.recording).append(',').append(s.sentryLastEventId)
+    }
+
+    private fun rebuildAppsAndPlaces() {
         board.setCard(CardKeys.PLACES, CardPlaces(emptyList(), navAppName()))
         board.setCard(CardKeys.NAV, CardNav(active = false))
-
-        // Media / phone / apps / weather are updated by their own feeds
-        rebuildMedia()
-        rebuildWeather()
-        applyPhoneInternal(phoneData)
         board.setCard(CardKeys.APPS, apps)
-        board.publish()
     }
 
     private fun tyreUnitIndex(): Int = when (tyreUnit) {
@@ -614,9 +657,11 @@ class LauncherFeed(private val board: GlassDataBoard, private val phone: PhoneDa
             else -> CardWeather.UNAVAILABLE
         }
         val fetched = dbl(f, "at")?.toLong() ?: 0L
-        if (status != weatherStatus || fetched != weatherFetchedAt) {
+        val placeNow = envPlace
+        if (status != weatherStatus || fetched != weatherFetchedAt || placeNow != weatherPlace) {
             weatherStatus = status
             weatherFetchedAt = fetched
+            weatherPlace = placeNow
             weatherVersion++
         }
         if (f == null) {
@@ -808,7 +853,7 @@ class LauncherFeed(private val board: GlassDataBoard, private val phone: PhoneDa
 
     /** `/api/widgets/values`: custom-widget signals plus OverDrive's learned range (`calibrated_range_km`). */
     fun applyValues(values: Map<String, Any?>) {
-        board.signals = values
+        if (board.signals != values) board.signals = values
         val cal = (values["calibrated_range_km"] as? Number)?.toDouble()?.let {
             if (it.isFinite() && it > 0.0) it.roundToInt() else null
         }
@@ -842,4 +887,11 @@ class LauncherFeed(private val board: GlassDataBoard, private val phone: PhoneDa
     private var installedChecker: ((String) -> Boolean)? = null
     fun setInstalledChecker(check: (String) -> Boolean) { installedChecker = check }
     private fun appInstalled(pkg: String): Boolean = installedChecker?.invoke(pkg) ?: false
+
+    init {
+        rebuildWeather()
+        rebuildMedia()
+        applyPhoneInternal(phoneData)
+        rebuildAppsAndPlaces()
+    }
 }

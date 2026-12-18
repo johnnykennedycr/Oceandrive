@@ -131,7 +131,24 @@ class SystemBarController(
 
     private val snapshotListener = RailsClient.SnapshotListener { snap, _ ->
         val copy = snap.copy()
-        runOnMain { handleSnapshot(copy) }
+        runOnMain { queueSnapshot(copy) }
+    }
+
+    private var pendingSnapshot: VehicleSnapshot? = null
+    private var snapshotFlushScheduled = false
+    private val snapshotFlush = Runnable {
+        snapshotFlushScheduled = false
+        val pending = pendingSnapshot ?: return@Runnable
+        pendingSnapshot = null
+        handleSnapshot(pending)
+    }
+
+    private fun queueSnapshot(s: VehicleSnapshot) {
+        // Coalesce rails deltas at the rate the bar actually changes; the raw feed can tick at 20 Hz.
+        pendingSnapshot = s
+        if (snapshotFlushScheduled) return
+        snapshotFlushScheduled = true
+        main.postDelayed(snapshotFlush, 90L)
     }
 
     private val extensionListener = RailsClient.ExtensionListener { _, binder ->
@@ -266,10 +283,12 @@ class SystemBarController(
         val s = snapshot
         val cfg = lookCfg
         val speedPart = if (cfg.accentPace) ((s?.speedKmh?.takeIf { !it.isNaN() } ?: 0f).toInt()) else 0
-        val key = listOf(
-            cfg.hashCode(), s?.night, s?.paintArgb, s?.ambientArgb, s?.speedLimitKmh, speedPart,
-            s?.chargeState, prefs.lastMode(), summary?.optJSONObject("vehicle")?.optString("color")
-        ).joinToString("|")
+        val key = buildString {
+            append(cfg.hashCode()).append('|').append(s?.night).append('|').append(s?.paintArgb).append('|')
+            append(s?.ambientArgb).append('|').append(s?.speedLimitKmh).append('|').append(speedPart).append('|')
+            append(s?.chargeState).append('|').append(prefs.lastMode()).append('|')
+            append(summary?.optJSONObject("vehicle")?.optString("color"))
+        }
         if (!force && key == lookKey) return
         lookKey = key
         look = resolveLook()

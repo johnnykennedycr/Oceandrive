@@ -129,6 +129,17 @@ class OceanLauncherActivity : Activity(), BarHost {
     private var phoneRefreshFuture: ScheduledFuture<*>? = null
     private var summaryFailures = 0
     private var summaryV = ""
+    private var resolvedLookKey = ""
+    private var lookInputKey = ""
+    private var backgroundKey = ""
+    private var pendingSnapshot: VehicleSnapshot? = null
+    private var snapshotFlushScheduled = false
+    private val snapshotFlushRunnable = Runnable {
+        snapshotFlushScheduled = false
+        val s = pendingSnapshot ?: return@Runnable
+        pendingSnapshot = null
+        if (!isFinishing && !isDestroyed && homeInFront) feed.applySnapshot(s)
+    }
     private var lastModeUiAt = 0L
 
     private val handler = Handler(Looper.getMainLooper())
@@ -262,6 +273,9 @@ class OceanLauncherActivity : Activity(), BarHost {
         try { unregisterReceiver(homeStatusReceiver) } catch (_: Throwable) {}
         homeStatus = HomeStatus.NONE
         handler.removeCallbacks(clockTick)
+        handler.removeCallbacks(snapshotFlushRunnable)
+        snapshotFlushScheduled = false
+        pendingSnapshot = null
         stopPolling()
         try { unregisterReceiver(mediaReceiver) } catch (_: Throwable) {}
         rails.removeSnapshotListener(snapshotListener)
@@ -556,13 +570,46 @@ class OceanLauncherActivity : Activity(), BarHost {
         )
     }
 
+    private fun lookKeyOf(l: ResolvedLook): String = listOf(
+        l.look, l.night, l.glassLook, l.accent, l.onAccent,
+        l.spec.look, l.spec.accent, l.spec.style, l.spec.transparency, l.spec.blur,
+        l.bgTop, l.bgBottom, l.panel, l.panelAlt, l.panelStroke,
+        l.text, l.textMuted, l.textFaint, l.chipBg, l.accentSoft, l.danger, l.warn, l.good
+    ).joinToString("|")
+
+    /** Cheap key of everything [resolveLook] reads, so snapshots that don't change the look skip the resolver. */
+    private fun lookInputKeyFor(): String {
+        val s = feed.lastSnapshot
+        val speedPart = if (cfg.accentPace) ((s?.speedKmh?.takeIf { !it.isNaN() } ?: 0f).toInt()) else 0
+        return buildString {
+            append(cfg.hashCode()).append('|').append(mode).append('|').append(carIsNight()).append('|')
+            append(s?.paintArgb).append('|').append(s?.ambientArgb).append('|')
+            append(s?.speedLimitKmh).append('|').append(speedPart).append('|')
+            append(feed.summaryVehicleColor).append('|').append(cfg.photoFor(mode))
+        }.toString()
+    }
+
+    private fun backgroundKeyFor(l: ResolvedLook): String {
+        val kind = effectiveWallpaperKind()
+        val animated = kind == WallpaperChoice.ANIMATED && !ambientPaused()
+        return buildString {
+            append(l.bgTop).append('|').append(l.bgBottom).append('|').append(l.accent).append('|')
+            append(l.isLight).append('|').append(l.glassLook).append('|').append(kind.wire).append('|')
+            append(cfg.photoFor(mode)).append('|').append(mode).append('|').append(cfg.driveDim).append('|')
+            append(cfg.nightDarken).append('|').append(animated)
+        }.toString()
+    }
+
     private fun refreshAll() {
         cfg = prefs.loadLook()
         barCfg = prefs.loadBar()
         look = resolveLook()
+        resolvedLookKey = lookKeyOf(look!!)
+        lookInputKey = lookInputKeyFor()
         (application as OceanLauncherApp).systemBar.onConfigChanged()
         val l = look!!
         applyBackground(l)
+        backgroundKey = backgroundKeyFor(l)
         // host env
         host.env.reduceMotion = cfg.reduceMotion
         host.env.driving = mode == DriveMode.DRIVE
@@ -749,10 +796,27 @@ class OceanLauncherActivity : Activity(), BarHost {
     }
 
     private fun onDataChanged() {
-        look = resolveLook()
-        val l = look!!
-        applyBackground(l)
-        grid.refreshHostTheme(l)
+        val inKey = lookInputKeyFor()
+        val cached = look
+        val l: ResolvedLook
+        if (cached == null || inKey != lookInputKey) {
+            lookInputKey = inKey
+            val next = resolveLook()
+            val key = lookKeyOf(next)
+            l = next
+            if (key != resolvedLookKey) {
+                resolvedLookKey = key
+                look = next
+                grid.refreshHostTheme(next)
+            }
+        } else {
+            l = cached
+        }
+        val bgKey = backgroundKeyFor(l)
+        if (bgKey != backgroundKey) {
+            backgroundKey = bgKey
+            applyBackground(l)
+        }
         updateSpecialViews()
         updateBar()
         renderTopStrip()
@@ -761,7 +825,13 @@ class OceanLauncherActivity : Activity(), BarHost {
     }
 
     private fun onSnapshot(snapshot: VehicleSnapshot, changed: Int) {
-        feed.applySnapshot(snapshot)
+        // Rails can push snapshots at up to 20 Hz while driving; coalesce them so the home UI and WebView
+        // are not re-laid-out and re-rendered for every delta.
+        pendingSnapshot = snapshot.copy()
+        if (!snapshotFlushScheduled) {
+            snapshotFlushScheduled = true
+            handler.postDelayed(snapshotFlushRunnable, 100L)
+        }
     }
 
     private fun onModeChanged(m: DriveMode) {

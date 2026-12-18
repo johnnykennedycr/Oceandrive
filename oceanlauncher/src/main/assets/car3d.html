@@ -110,7 +110,7 @@
   }
 
   function drawRoad() {
-    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+    var dpr = Math.min(window.devicePixelRatio || 1, 1.25);
     var w = wrap.clientWidth || 320;
     var h = wrap.clientHeight || 420;
     var rw = Math.max(1, Math.floor(w * dpr));
@@ -322,8 +322,9 @@
   function makeEnvironment(renderer) {
     // Smooth studio environment: large softboxes and a cool floor bounce give the paint clean, crisp reflections.
     var cv = document.createElement('canvas');
-    cv.width = 1024; cv.height = 512;
+    cv.width = 512; cv.height = 256;
     var ctx = cv.getContext('2d');
+    ctx.scale(0.5, 0.5);
     var g = ctx.createLinearGradient(0, 0, 0, 512);
     g.addColorStop(0, '#dbe6f2');
     g.addColorStop(0.34, '#a9bbcc');
@@ -482,11 +483,28 @@
     if (brakeLight) brakeLight.intensity = drive.brake ? 0.8 : 0;
   }
 
+  var lastFrameT = 0;
+
+  function frameGapMs() {
+    var speed = Math.max(0, drive.speed || 0);
+    if (speed > 0.4 || Math.abs(steerTarget - steer) > 0.004) return 33;
+    if (drive.charging) return 96;
+    return 50;
+  }
+
   function tick(t) {
     if (!document.hidden) {
+      if (!lastFrameT) lastFrameT = t;
+      // Cap the scene to ~30 fps (slower when only an idle/charging animation runs): on the head
+      // unit's GPU a full-rate 250k-triangle WebView starves the UI.
+      if (t - lastFrameT < frameGapMs() - 4) {
+        if (active()) requestAnimationFrame(tick); else looping = false;
+        return;
+      }
       if (!lastT) lastT = t;
       var dt = Math.min(0.05, Math.max(0.001, (t - lastT) / 1000));
       lastT = t;
+      lastFrameT = t;
       steer += (steerTarget - steer) * Math.min(1, dt * 7);
 
       var speed = Math.max(0, drive.speed || 0);
@@ -548,6 +566,7 @@
     if (looping) return;
     looping = true;
     lastT = 0;
+    lastFrameT = 0;
     requestAnimationFrame(tick);
   }
 
@@ -565,7 +584,7 @@
       notifyFailed('webgl unavailable');
       return false;
     }
-    renderer.setPixelRatio(Math.min(2.0, Math.max(1.75, window.devicePixelRatio || 1)));
+    renderer.setPixelRatio(Math.min(1.25, Math.max(1, window.devicePixelRatio || 1)));
     renderer.setClearColor(0x000000, 0);
     if (renderer.outputEncoding !== undefined) renderer.outputEncoding = THREE.sRGBEncoding;
     if (renderer.toneMapping !== undefined) {
@@ -615,7 +634,7 @@
         model.position.z -= center.z;
         model.position.y -= box.min.y;
         var maxAniso = renderer.capabilities && renderer.capabilities.getMaxAnisotropy ? renderer.capabilities.getMaxAnisotropy() : 1;
-        var aniso = Math.min(16, maxAniso || 1);
+        var aniso = Math.min(8, maxAniso || 1);
         model.traverse(function (n) {
           if (n.isMesh) {
             n.frustumCulled = false;
@@ -623,40 +642,11 @@
               var mats = Array.isArray(n.material) ? n.material : [n.material];
               for (var mi = 0; mi < mats.length; mi++) {
                 var m = mats[mi];
-                var tuned = m;
-                // Physical clearcoat adds the thin glossy highlight of real car paint over the standard PBR base.
-                if (THREE.MeshPhysicalMaterial && m.isMeshStandardMaterial) {
-                  try {
-                    var pm = new THREE.MeshPhysicalMaterial({
-                      color: m.color ? m.color.clone() : new THREE.Color(0xffffff),
-                      map: m.map || null,
-                      normalMap: m.normalMap || null,
-                      roughnessMap: m.roughnessMap || null,
-                      metalnessMap: m.metalnessMap || null,
-                      aoMap: m.aoMap || null,
-                      emissiveMap: m.emissiveMap || null,
-                      roughness: m.roughness,
-                      metalness: m.metalness,
-                      aoMapIntensity: m.aoMapIntensity,
-                      emissive: m.emissive ? m.emissive.clone() : new THREE.Color(0x000000),
-                      emissiveIntensity: m.emissiveIntensity !== undefined ? m.emissiveIntensity : 1,
-                      transparent: m.transparent,
-                      opacity: m.opacity,
-                      side: m.side,
-                      envMapIntensity: 1.42,
-                      clearcoat: 0.24,
-                      clearcoatRoughness: 0.18,
-                      reflectivity: 0.62
-                    });
-                    if (m.normalScale && pm.normalScale) pm.normalScale.copy(m.normalScale).multiplyScalar(1.05);
-                    pm.needsUpdate = true;
-                    n.material = pm;
-                    tuned = pm;
-                  } catch (e) { tuned = m; }
-                }
-                tuned.envMapIntensity = 1.42;
-                tuned.needsUpdate = true;
-                var maps = [tuned.map, tuned.normalMap, tuned.roughnessMap, tuned.metalnessMap, tuned.aoMap, tuned.emissiveMap];
+                // Keep the standard PBR material: clearcoat/physical shading is too expensive on the head unit GPU.
+                m.envMapIntensity = 1.42;
+                if (m.normalScale) m.normalScale.multiplyScalar(1.05);
+                m.needsUpdate = true;
+                var maps = [m.map, m.normalMap, m.roughnessMap, m.metalnessMap, m.aoMap, m.emissiveMap];
                 for (var k = 0; k < maps.length; k++) {
                   if (maps[k]) {
                     maps[k].anisotropy = aniso;
@@ -698,7 +688,14 @@
 
   window.setTheme = function (t) {
     if (!t) return;
-    for (var k in t) if (Object.prototype.hasOwnProperty.call(t, k)) theme[k] = t[k];
+    var changed = false;
+    for (var k in t) {
+      if (Object.prototype.hasOwnProperty.call(t, k) && theme[k] !== t[k]) {
+        theme[k] = t[k];
+        changed = true;
+      }
+    }
+    if (!changed) return;
     document.body.style.background = theme.transparent ? 'transparent' : theme.panel;
     wrap.style.background = theme.transparent ? 'transparent' : ('linear-gradient(180deg, ' + theme.panel + ' 0%, ' + theme.panelAlt + ' 100%)');
     if (renderer) {
@@ -706,38 +703,52 @@
     }
     drawRoad();
     if (modelLoaded) renderer.render(scene, camera);
-    wake();
+    if (!looping) wake();
   };
 
   window.setColor = function (color) {
-    if (!color) return;
-    // Textured Tripo model: paint comes from the real photograph texture.
-    wake();
+    // Textured Tripo model: paint comes from the real photograph texture; nothing to redraw.
   };
 
   window.setCar = function (id, color) {
-    wake();
+    // Fixed Dolphin GS model; nothing to reload.
   };
 
   window.setDrive = function (d) {
     if (!d) return;
-    if (typeof d.speed === 'number') drive.speed = d.speed;
-    if (typeof d.gear === 'number') drive.gear = d.gear;
-    if (typeof d.brake === 'boolean') drive.brake = d.brake;
-    if (typeof d.left === 'boolean') drive.left = d.left;
-    if (typeof d.right === 'boolean') drive.right = d.right;
-    if (typeof d.low === 'boolean') drive.low = d.low;
-    if (typeof d.high === 'boolean') drive.high = d.high;
-    if (typeof d.drl === 'boolean') drive.drl = d.drl;
-    if (typeof d.hazard === 'boolean') drive.hazard = d.hazard;
-    if (typeof d.fogFront === 'boolean') drive.fogFront = d.fogFront;
-    if (typeof d.fogRear === 'boolean') drive.fogRear = d.fogRear;
-    if (typeof d.reverse === 'boolean') drive.reverse = d.reverse;
-    if (typeof d.charging === 'boolean') drive.charging = d.charging;
-    if (typeof d.steer === 'number') steerTarget = Math.max(-1, Math.min(1, d.steer));
-    drawRoad();
-    updateLights(performance.now());
-    wake();
+    var changed = false;
+    function setNum(key, value) {
+      if (typeof value === 'number' && drive[key] !== value) { drive[key] = value; changed = true; }
+    }
+    function setBool(key, value) {
+      if (typeof value === 'boolean' && drive[key] !== value) { drive[key] = value; changed = true; }
+    }
+    setNum('speed', d.speed);
+    setNum('gear', d.gear);
+    setBool('brake', d.brake);
+    setBool('left', d.left);
+    setBool('right', d.right);
+    setBool('low', d.low);
+    setBool('high', d.high);
+    setBool('drl', d.drl);
+    setBool('hazard', d.hazard);
+    setBool('fogFront', d.fogFront);
+    setBool('fogRear', d.fogRear);
+    setBool('reverse', d.reverse);
+    setBool('charging', d.charging);
+    if (typeof d.steer === 'number') {
+      var nextSteer = Math.max(-1, Math.min(1, d.steer));
+      if (steerTarget !== nextSteer) { steerTarget = nextSteer; changed = true; }
+    }
+    if (!changed) return;
+    if (looping) {
+      updateLights(performance.now());
+    } else {
+      drawRoad();
+      updateLights(performance.now());
+      if (modelLoaded) renderer.render(scene, camera);
+      wake();
+    }
   };
 
   window.addEventListener('resize', handleResize);
