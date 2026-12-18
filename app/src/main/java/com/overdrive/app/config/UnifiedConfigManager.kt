@@ -958,6 +958,17 @@ object UnifiedConfigManager {
             blindspot.put("geometry", newGeom)
             blindspot.put("odLeftCardMigrated", true)
         }
+        // Oceandrive fork: show the blind-spot camera with the ready-made side framing measured
+        // from the reference view (310° left / 40° right, with its crop, mirror and zoom). Applied
+        // once to existing configs; later tuning from OverDrive's settings still wins.
+        if (!blindspot.has("odNativeFramingMigrated")) {
+            blindspot.put("mergeMode", "side")
+            blindspot.put("rotationLeft", 310)
+            blindspot.put("rotationRight", 40)
+            val framingKeys = blindspot.keys().asSequence().filter { it.startsWith("framing") }.toList()
+            for (k in framingKeys) blindspot.remove(k)
+            blindspot.put("odNativeFramingMigrated", true)
+        }
         // Blind-spot global camera-fps profile, used when the camera is kept warm
         // ONLY for blind-spot (no recording mode owns it). BS renders to its own
         // SurfaceControl layer with NO encoder, so its sole quality/cost lever is
@@ -1529,9 +1540,11 @@ object UnifiedConfigManager {
                         if (!vehicle.has("modelSource")) return@run true
                         if (!vehicle.has(NATIVE_VEHICLE_PROFILE_KEY)) return@run true
                         val geo = config.optJSONObject("geocoding") ?: return@run true
-                        geo.has("enabled") || geo.has("allowOnline")
+                        if (geo.has("enabled") || geo.has("allowOnline")
                             || geo.has("customNominatimBase")
-                            || geo.has("nominatimCooldownUntilMs")
+                            || geo.has("nominatimCooldownUntilMs")) return@run true
+                        val blindspot = config.optJSONObject("blindspot")
+                        blindspot == null || !blindspot.has("odNativeFramingMigrated")
                     }
                     if (migrationNeeded) {
                         applyDefaults(config)
