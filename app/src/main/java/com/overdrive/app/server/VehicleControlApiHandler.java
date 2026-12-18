@@ -34,6 +34,7 @@ import java.util.Map;
  *
  * Endpoints:
  *   GET  /api/vehicle/state         — current door/window/trunk/lock state
+ *   GET  /api/vehicle/steering      — live steering-wheel angle while the car is on
  *   GET  /api/vehicle/cloud-status  — BYD Cloud connection status
  *   GET  /api/vehicle/cloud-lock    — cached cloud lock state (REST refresh if stale)
  *   POST /api/vehicle/lock          — SDK_FIRST on the local rail, cloud as confirmed fallback
@@ -359,6 +360,15 @@ public class VehicleControlApiHandler {
         // GET /api/vehicle/state
         if (cleanPath.equals("/api/vehicle/state") && method.equals("GET")) {
             handleGetState(out);
+            return true;
+        }
+
+        if (cleanPath.equals("/api/vehicle/steering") && method.equals("GET")) {
+            boolean accOn = isAccConfirmedOn();
+            JSONObject steering = new JSONObject().put("success", true).put("accOn", accOn)
+                    .put("ts", System.currentTimeMillis());
+            putLiveSteering(steering, accOn);
+            HttpResponse.sendJson(out, steering.toString());
             return true;
         }
 
@@ -1269,6 +1279,18 @@ public class VehicleControlApiHandler {
         HttpResponse.sendJson(out, response.toString());
     }
 
+    private static boolean isAccConfirmedOn() {
+        return com.overdrive.app.monitor.AccMonitor.isAccStateAuthoritative()
+                && com.overdrive.app.monitor.AccMonitor.isAccOn();
+    }
+
+    /** Live steering-wheel angle in degrees, sign as the car reports it; omitted while off. */
+    private static void putLiveSteering(JSONObject response, boolean accOn) throws Exception {
+        if (!accOn) return;
+        int angle = BydDataCollector.getInstance().readSteeringNow();
+        if (angle != BydVehicleData.UNAVAILABLE) response.put("steeringAngleDeg", angle);
+    }
+
     /**
      * Returns current vehicle state relevant to the control page:
      * doors, windows, trunk, lock status, SOC, range.
@@ -1292,6 +1314,7 @@ public class VehicleControlApiHandler {
         }
 
         response.put("success", true);
+        putLiveSteering(response, isAccConfirmedOn());
 
         // Door lock status: 1=locked, 2=unlocked, -1=unknown
         // Index: 0=LF, 1=RF, 2=LR, 3=RR, 4=trunk, 5=unused, 6=overall(derived)
@@ -2098,10 +2121,18 @@ public class VehicleControlApiHandler {
         }
         response.put("powerBefore", before).put("powerAfter", after)
                 .put("latencyMs", android.os.SystemClock.elapsedRealtime() - started);
+        String carReports = "";
+        if (on && r.outcome == VehicleCommandRouter.Outcome.SUCCESS && !confirmed) {
+            // Accepted but ignored: include the car's own reason, read-only.
+            JSONObject diagnostics = collector.readPowerOnRefusal()
+                    .put("frameFormat", com.overdrive.app.byd.RemoteKeyControl.frameFormat());
+            response.put("powerOnDiagnostics", diagnostics);
+            carReports = " car=" + diagnostics;
+        }
         logger.info("VehiclePower: on=" + on + " result=" + r.outcome + " path=" + r.path
                 + " confirmation=" + (confirmed ? "local" : "none")
                 + " outcome=" + response.optString("outcome")
-                + " before=" + before + " after=" + after);
+                + " before=" + before + " after=" + after + carReports);
         HttpResponse.sendJson(out, response.toString());
     }
 
@@ -2666,6 +2697,11 @@ public class VehicleControlApiHandler {
                 case "power_off":
                     cmd = new VehicleCommandRouter.ClimateOffCommand();
                     break;
+                // climate-parity: the climate on with the car's last settings, as BYD's own power key (the launcher's bar
+                // and climate panel): no setpoint is written, where power_on writes one (22 C when none is given)
+                case "resume":
+                    cmd = new VehicleCommandRouter.ClimateResumeCommand();
+                    break;
                 // Arm/cancel the "run for N minutes then switch off" timer WITHOUT touching
                 // the AC's current power state, so it can be set independently of the on
                 // command (from the UI, HA, or a second automation step). Zero cancels; positive
@@ -2951,6 +2987,23 @@ public class VehicleControlApiHandler {
             // A climate start or absolute setpoint can switch an off car on (router wake).
             if (("power_on".equals(action) || cmd.wakeVehicleIfOff())
                     && !StepUpGate.require(StepUpGate.POWER_ON, out)) return;
+            // An off car answers a climate start with success and stays off; tell the owner when
+            // it can be woken instead. Automations keep the existing routing.
+            if ("power_on".equals(action) && !HttpServer.isAutomationRequest()) {
+                long holdMs = VehicleCommandRouter.getInstance().climateWakeHoldOffMs(cmd);
+                if (holdMs > 0L) {
+                    long seconds = (holdMs + 999L) / 1000L;
+                    logger.info("Climate: action=power_on held: switched off "
+                            + "too recently to wake, retry in " + seconds + " s");
+                    JSONObject held = routedResponse(CommandResult.failed(
+                            VehicleCommandRouter.Path.NONE,
+                            Messages.get("vehicle_control.climate_wake_after_off", seconds),
+                            0L, null), action);
+                    held.put("retryAfterSeconds", seconds);
+                    HttpResponse.sendJson(out, held.toString());
+                    return;
+                }
+            }
             CommandResult r = VehicleCommandRouter.getInstance().execute(cmd);
             invalidateClimateLiveReadbacks();
             logger.info("Climate: action=" + action + " " + r.outcome + " path=" + r.path);
@@ -4442,6 +4495,8 @@ public class VehicleControlApiHandler {
     static boolean dispatchMediaKey(String key) {
         int code;
         switch (key == null ? "" : key.trim().toLowerCase()) {
+            // audiosrc: the next audio source that can play (core's one audio-source model, as the Music card's picker)
+            case "source_next": return nextAudioSource();
             case "play_pause":
             case "toggle":     code = android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE; break; // 85
             case "play":       code = android.view.KeyEvent.KEYCODE_MEDIA_PLAY; break;        // 126
@@ -4456,6 +4511,28 @@ public class VehicleControlApiHandler {
         boolean ok = runDetachedShell("input keyevent " + code);
         logger.info("dispatchMediaKey: " + key + " (code=" + code + ") injected ok=" + ok);
         return ok;
+    }
+
+    /**
+     * audiosrc: plays the next audio source after the current one that can play now and that core starts by itself
+     * (BYD's own sources, a player with a session), as the Music card's picker would. Waits only for the switch to go
+     * out, never for it to read back (the hub confirms it on its own).
+     */
+    static boolean nextAudioSource() {
+        java.util.concurrent.CountDownLatch first = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicBoolean started = new java.util.concurrent.atomic.AtomicBoolean(false);
+        com.overdrive.app.audio.source.AudioSourceHub.get().next((phase, reason) -> {
+            if (first.getCount() == 0) return;
+            started.set(phase != com.overdrive.rails.CommandResult.PHASE_REVERTED);
+            first.countDown();
+        });
+        try {
+            first.await(3, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        logger.info("dispatchMediaKey: source_next " + (started.get() ? "switching" : "nothing else to play"));
+        return started.get();
     }
 
     /**

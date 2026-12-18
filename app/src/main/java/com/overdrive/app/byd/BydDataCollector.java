@@ -5098,6 +5098,30 @@ public class BydDataCollector {
         return BydVehicleData.UNAVAILABLE;
     }
 
+    /**
+     * The car's own hints after a power-on it ignored, raw: {@code powerOnForbid} (1 = forbidden)
+     * and {@code powerOnError} (the cluster's refusal reason; -1 = unreadable). Read-only.
+     */
+    public org.json.JSONObject readPowerOnRefusal() {
+        org.json.JSONObject info = new org.json.JSONObject();
+        try {
+            Object forbid = BydDeviceHelper.callGetter(otaDevice, "getPowerOnForbidState");
+            if (forbid instanceof Number) {
+                info.put("powerOnForbid", ((Number) forbid).intValue());
+            } else if (otaDevice != null) {
+                info.put("powerOnForbid",
+                        BydDeviceHelper.callGetSingle(otaDevice, BydFeatureIds.OTA_POWERON_FORBID));
+            }
+            if (instrumentDevice != null) {
+                info.put("powerOnError", BydDeviceHelper.callGetSingle(
+                        instrumentDevice, BydFeatureIds.INSTRUMENT_POWER_ON_ERROR_INFO));
+            }
+        } catch (Throwable t) {
+            logger.debug("readPowerOnRefusal error: " + t.getMessage());
+        }
+        return info;
+    }
+
     /** Live AC power state: 0=off, 1=on, or UNAVAILABLE for every other SDK value. */
     public int readAcPowerNow() {
         if (isDiLink5BridgeConsumer()) {
@@ -10666,6 +10690,9 @@ public class BydDataCollector {
             if (spDriver != BydVehicleData.UNAVAILABLE) b.acSetpointDriver(spDriver);
             int spPassenger = readAcSetpointNow(AC_TEMP_AREA_PASSENGER);
             if (spPassenger != BydVehicleData.UNAVAILABLE) b.acSetpointPassenger(spPassenger);
+            // climate-parity: BYD's MAX, so the launcher's MAX key shows the car's own state (and ends with it)
+            Boolean maxCool = readAcMaxCoolingNow();
+            if (maxCool != null) b.acMaxCooling(maxCool ? 1 : 0);
             if (diLink5 && observedUnit == BydVehicleData.UNAVAILABLE) {
                 int inferredUnit = inferUnitFromSetpoint(spDriver);
                 if (inferredUnit == BydVehicleData.UNAVAILABLE) {
@@ -18364,6 +18391,24 @@ public class BydDataCollector {
         } catch (Exception e) {
             logger.debug("setFanOnlyMode(2-arg) failed: " + e.getMessage());
             return false;
+        }
+    }
+
+    /**
+     * climate-parity: BYD's MAX (max cooling) as the car reports it, getAcMaxCoolingState: true on (1), false off (0),
+     * null when it doesn't answer one of them (DiLink 5 answers -1 for an unknown state and -10 for an adapter that isn't
+     * bound; neither is "off").
+     */
+    public Boolean readAcMaxCoolingNow() {
+        if (acDevice == null) return null;
+        try {
+            Object v = BydDeviceHelper.callGetter(acDevice, "getAcMaxCoolingState");
+            if (!(v instanceof Number)) return null;
+            int state = ((Number) v).intValue();
+            return state == 1 ? Boolean.TRUE : state == 0 ? Boolean.FALSE : null;
+        } catch (Throwable t) {
+            logger.debug("readAcMaxCoolingNow error: " + t.getMessage());
+            return null;
         }
     }
 
