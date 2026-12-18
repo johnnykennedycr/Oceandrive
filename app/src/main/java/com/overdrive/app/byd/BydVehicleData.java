@@ -266,6 +266,8 @@ public class BydVehicleData {
     // which is the MEASURED cabin air. Driver = area 1, passenger = area 2.
     public final int acSetpointDriver;
     public final int acSetpointPassenger;
+    /** climate-parity: BYD's MAX (max cooling): 1 on, 0 off, as getAcMaxCoolingState answers; UNAVAILABLE unread. */
+    public final int acMaxCooling;
     // Rear cabin (M6/eMax 7 verified): 1 = on, 0 = off, UNAVAILABLE when the
     // head unit has no rear readback. Wind 0..4 (0 observed while rear is off).
     public final int rearAcPower;
@@ -322,6 +324,8 @@ public class BydVehicleData {
     public final double currentTripMileageKm;
     public final double currentTripTimeHours;
     public final double currentTripConsumptionKwh;
+    /** DI5: the unit the car counted currentTripMileageKm in (1 km, 2 miles; 0 = no distance). */
+    public final int tripDistanceUnit;
 
     // ==================== EXTENDED ENGINE ====================
     public final int engineCoolantLevel;      // 0=normal, 1=low
@@ -477,6 +481,7 @@ public class BydVehicleData {
         this.tempUnit = b.tempUnit;
         this.acSetpointDriver = b.acSetpointDriver;
         this.acSetpointPassenger = b.acSetpointPassenger;
+        this.acMaxCooling = b.acMaxCooling;
         this.rearAcPower = b.rearAcPower;
         this.rearAcFanLevel = b.rearAcFanLevel;
         this.slopeDegrees = b.slopeDegrees;
@@ -510,6 +515,7 @@ public class BydVehicleData {
         this.currentTripMileageKm = b.currentTripMileageKm;
         this.currentTripTimeHours = b.currentTripTimeHours;
         this.currentTripConsumptionKwh = b.currentTripConsumptionKwh;
+        this.tripDistanceUnit = b.tripDistanceUnit;
         this.engineCoolantLevel = b.engineCoolantLevel;
         this.oilLevel = b.oilLevel;
         this.engineCode = b.engineCode;
@@ -844,6 +850,7 @@ public class BydVehicleData {
             if (tempUnit != UNAVAILABLE) clim.put("tempUnit", tempUnit);
             if (acSetpointDriver != UNAVAILABLE) clim.put("setpointDriver", acSetpointDriver);
             if (acSetpointPassenger != UNAVAILABLE) clim.put("setpointPassenger", acSetpointPassenger);
+            if (acMaxCooling != UNAVAILABLE) clim.put("maxCooling", acMaxCooling); // climate-parity
             if (rearAcPower != UNAVAILABLE) clim.put("rearPower", rearAcPower);
             if (rearAcFanLevel != UNAVAILABLE) clim.put("rearFanLevel", rearAcFanLevel);
             j.put("climate", clim);
@@ -930,6 +937,7 @@ public class BydVehicleData {
                     currentTripTimeHours, roundDoubles);
             putIfValid(extTrip, "currentTripConsumptionKwh",
                     currentTripConsumptionKwh, roundDoubles);
+            if (tripDistanceUnit != 0) extTrip.put("distanceUnit", tripDistanceUnit);
             if (extTrip.length() > 0) j.put("extendedTrip", extTrip);
 
             // Extended Engine
@@ -1216,6 +1224,7 @@ public class BydVehicleData {
                         climate.optInt("setpointDriver", UNAVAILABLE);
                 b.acSetpointPassenger =
                         climate.optInt("setpointPassenger", UNAVAILABLE);
+                b.acMaxCooling = climate.optInt("maxCooling", UNAVAILABLE); // climate-parity
                 b.rearAcPower = climate.optInt("rearPower", UNAVAILABLE);
                 b.rearAcFanLevel = climate.optInt("rearFanLevel", UNAVAILABLE);
             }
@@ -1296,6 +1305,7 @@ public class BydVehicleData {
                         "currentTripTimeHours", NaN);
                 b.currentTripConsumptionKwh = extendedTrip.optDouble(
                         "currentTripConsumptionKwh", NaN);
+                b.tripDistanceUnit = extendedTrip.optInt("distanceUnit", 0);
             }
             JSONObject extendedEngine = json.optJSONObject("extendedEngine");
             if (extendedEngine != null) {
@@ -1508,6 +1518,7 @@ public class BydVehicleData {
         b.acStartState = acStartState; b.acCycleMode = acCycleMode; b.acWindMode = acWindMode; b.acFanLevel = acFanLevel;
         b.tempUnit = tempUnit; b.slopeDegrees = slopeDegrees; b.powerLevel = powerLevel;
         b.acSetpointDriver = acSetpointDriver; b.acSetpointPassenger = acSetpointPassenger;
+        b.acMaxCooling = acMaxCooling;
         b.rearAcPower = rearAcPower; b.rearAcFanLevel = rearAcFanLevel;
         b.mcuStatus = mcuStatus; b.emergencyAlarmState = emergencyAlarmState;
         b.radarDistances = radarDistances; b.timestamp = timestamp;
@@ -1531,6 +1542,7 @@ public class BydVehicleData {
         b.currentTripMileageKm = currentTripMileageKm;
         b.currentTripTimeHours = currentTripTimeHours;
         b.currentTripConsumptionKwh = currentTripConsumptionKwh;
+        b.tripDistanceUnit = tripDistanceUnit;
         b.engineCoolantLevel = engineCoolantLevel; b.oilLevel = oilLevel;
         b.engineCode = engineCode; b.wiperState = wiperState;
         b.autoWiperState = autoWiperState; b.lightAutoStatus = lightAutoStatus;
@@ -1601,6 +1613,7 @@ public class BydVehicleData {
         int childPresenceDetection = UNAVAILABLE;
         int acStartState = UNAVAILABLE, acCycleMode = UNAVAILABLE, acWindMode = UNAVAILABLE, acFanLevel = UNAVAILABLE, tempUnit = UNAVAILABLE;
         int acSetpointDriver = UNAVAILABLE, acSetpointPassenger = UNAVAILABLE;
+        int acMaxCooling = UNAVAILABLE;
         int rearAcPower = UNAVAILABLE, rearAcFanLevel = UNAVAILABLE;
         double slopeDegrees = NaN;
         int powerLevel = UNAVAILABLE, mcuStatus = UNAVAILABLE, emergencyAlarmState = UNAVAILABLE;
@@ -1634,6 +1647,7 @@ public class BydVehicleData {
         double currentTripMileageKm = NaN;
         double currentTripTimeHours = NaN;
         double currentTripConsumptionKwh = NaN;
+        int tripDistanceUnit;
         int engineCoolantLevel = UNAVAILABLE;
         int oilLevel = UNAVAILABLE;
         String engineCode;
@@ -1909,6 +1923,7 @@ public class BydVehicleData {
         public Builder tempUnit(int v) { tempUnit = v; return this; }
         public Builder acSetpointDriver(int v) { acSetpointDriver = v; return this; }
         public Builder acSetpointPassenger(int v) { acSetpointPassenger = v; return this; }
+        public Builder acMaxCooling(int v) { acMaxCooling = v; return this; }
         public Builder rearAcPower(int v) { rearAcPower = v; return this; }
         public Builder rearAcFanLevel(int v) { rearAcFanLevel = v; return this; }
         public Builder slopeDegrees(double v) { slopeDegrees = v; return this; }
@@ -1945,6 +1960,7 @@ public class BydVehicleData {
         public Builder currentTripMileageKm(double v) { currentTripMileageKm = v; return this; }
         public Builder currentTripTimeHours(double v) { currentTripTimeHours = v; return this; }
         public Builder currentTripConsumptionKwh(double v) { currentTripConsumptionKwh = v; return this; }
+        public Builder tripDistanceUnit(int v) { tripDistanceUnit = v; return this; }
         public Builder engineCoolantLevel(int v) { engineCoolantLevel = v; return this; }
         public Builder oilLevel(int v) { oilLevel = v; return this; }
         public Builder engineCode(String v) { engineCode = v; return this; }

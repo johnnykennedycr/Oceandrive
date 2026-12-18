@@ -204,6 +204,109 @@ public class GenAiVoiceCommandTest {
         assertEquals("YouTube Music", request.getJSONObject("slots").getString("query"));
     }
 
+    @Test
+    public void mediaAppGoesToTheAppSlotForMediaSearchAndMediaPlay() throws Exception {
+        // The app the driver named, in English, whatever language the query is in.
+        JSONObject slots = GenAiVoiceCommand.toIntentRequest(sentinels()
+                .put("intent", "media.search").put("query", "เพลงรัก")
+                .put("media_app", "Spotify"), "u", "th")
+                .getJSONObject("slots");
+        assertEquals("Spotify", slots.getString("app"));
+        slots = GenAiVoiceCommand.toIntentRequest(sentinels()
+                .put("intent", "media.search").put("query", "तुम ही हो")
+                .put("media_app", "YouTube Music"), "u", "hi")
+                .getJSONObject("slots");
+        assertEquals("YouTube Music", slots.getString("app"));
+        // media.play keeps the named app too (resume it in that app).
+        slots = GenAiVoiceCommand.toIntentRequest(sentinels()
+                .put("intent", "media.play").put("media_app", "Spotify"), "u", "en")
+                .getJSONObject("slots");
+        assertEquals("Spotify", slots.getString("app"));
+        // Empty and "none" give no "app" slot.
+        for (String none : new String[] {"", "none"}) {
+            slots = GenAiVoiceCommand.toIntentRequest(sentinels()
+                    .put("intent", "media.search").put("query", "Big C")
+                    .put("media_app", none), "u", "en")
+                    .getJSONObject("slots");
+            assertFalse(slots.has("app"));
+            slots = GenAiVoiceCommand.toIntentRequest(sentinels()
+                    .put("intent", "media.play").put("media_app", none), "u", "en")
+                    .getJSONObject("slots");
+            assertFalse(slots.has("app"));
+        }
+        // The other media intents drop the value.
+        for (String intent : new String[] {"media.pause", "media.next", "media.previous"}) {
+            slots = GenAiVoiceCommand.toIntentRequest(sentinels()
+                    .put("intent", intent)
+                    .put("query", "none")
+                    .put("media_app", "Spotify"), "u", "en")
+                    .getJSONObject("slots");
+            assertFalse(intent, slots.has("app"));
+        }
+    }
+
+    @Test
+    public void navGoPassesQueryAltAndTheNamedMapAppOnlyWhenTheDriverNamedIt() throws Exception {
+        // query_alt is passed for nav.go when present.
+        JSONObject slots = GenAiVoiceCommand.toIntentRequest(sentinels()
+                .put("intent", "nav.go").put("query", "Big C Chiang Mai")
+                .put("query_alt", "บิ๊กซี เชียงใหม่"), "u", "th")
+                .getJSONObject("slots");
+        assertEquals("Big C Chiang Mai", slots.getString("query"));
+        assertEquals("บิ๊กซี เชียงใหม่", slots.getString("query_alt"));
+        // An empty query_alt is dropped.
+        slots = GenAiVoiceCommand.toIntentRequest(sentinels()
+                .put("intent", "nav.go").put("query", "Big C").put("query_alt", ""), "u", "en")
+                .getJSONObject("slots");
+        assertFalse(slots.has("query_alt"));
+        // query_alt never goes into the slots for another command.
+        slots = GenAiVoiceCommand.toIntentRequest(sentinels()
+                .put("intent", "phone.call").put("query", "Mom")
+                .put("query_alt", "แม่"), "u", "th")
+                .getJSONObject("slots");
+        assertFalse(slots.has("query_alt"));
+        // A named map app goes to the app slot only when the driver's own words are present.
+        slots = GenAiVoiceCommand.toIntentRequest(sentinels()
+                .put("intent", "nav.go").put("query", "Big C")
+                .put("media_app", "Waze").put("map_words", "ว้ายซ์"), "u", "th")
+                .getJSONObject("slots");
+        assertEquals("Waze", slots.getString("app"));
+        assertFalse(slots.has("map_words"));
+        // Without the driver's words the named app must not be used.
+        slots = GenAiVoiceCommand.toIntentRequest(sentinels()
+                .put("intent", "nav.go").put("query", "Big C")
+                .put("media_app", "Waze"), "u", "en")
+                .getJSONObject("slots");
+        assertFalse(slots.has("app"));
+    }
+
+    @Test
+    public void theToolDescriptionNamesTheMediaAppForPlayAndSearch() throws Exception {
+        String description = GenAiVoiceCommand.openAiTool().getString("description");
+        assertTrue(description.contains("media.play resumes whatever the car was playing, or the "
+                + "app in media_app when the driver names one"));
+        assertTrue(description.contains("when no song, artist or playlist is named, without "
+                + "asking what to play"));
+        // The media_app field guide covers both intents.
+        String guide = GenAiVoiceCommand.fieldGuide();
+        assertTrue(guide.contains("For media.search and media.play, the app the driver named"));
+        // nav.go allows the car's own map among the named maps.
+        assertTrue(guide.contains("for nav.go, the map app the driver named: Google Maps, Waze, "
+                + "Telenav, car map (the car's own map), OverDrive map (this app's own map)"));
+        // A map app the driver names that is not on the car is still filled in; OverDrive uses
+        // the default map and says so.
+        assertTrue(guide.contains("the name of any other map app they said, also when it may not "
+                + "be on the car: OverDrive then uses the default map and says so"));
+    }
+
+    @Test
+    public void theToolTellsTheModelToCarryANewlyNamedMapIntoTheConfirmation() throws Exception {
+        String description = GenAiVoiceCommand.openAiTool().getString("description");
+        assertTrue(description.contains("the same fields and its confirm_token"));
+        assertTrue(description.contains("If the driver names another map app in the yes, "
+                + "set media_app and map_words to that app."));
+    }
+
     private static JSONObject sentinels() throws Exception {
         return new JSONObject()
                 .put("on", "none")
@@ -212,6 +315,10 @@ public class GenAiVoiceCommandTest {
                 .put("level", -1)
                 .put("celsius", -1)
                 .put("delta", 0)
-                .put("goal", "none");
+                .put("goal", "none")
+                .put("media_app", "")
+                .put("query_alt", "")
+                .put("map_words", "");
     }
+
 }

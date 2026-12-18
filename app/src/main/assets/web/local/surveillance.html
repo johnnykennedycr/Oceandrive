@@ -560,28 +560,11 @@
                         <div class="setting-row" id="survByd100fParkedSentryRow" style="display:none;">
                             <div class="setting-info">
                                 <div class="setting-name" data-i18n="surveillance.byd100f_parked_sentry">Experimental: Sentry while parked on BYD100F</div>
-                                <div class="setting-desc" data-i18n="surveillance.byd100f_parked_sentry_desc">Off by default. Lets Sentry use the cameras while the car is parked, but only during the first ~4 minutes after you switch the car off: this car powers its cameras down after that, so Sentry stops recording until you switch the car on again. Warning: on BYD100F head units OverDrive's parked camera stream can freeze the car's own cameras (360 and reverse view) until the head unit is rebooted. Applies from the next time you switch the car off.</div>
+                                <div class="setting-desc" data-i18n="surveillance.byd100f_parked_sentry_desc">Off by default. Lets Sentry use the cameras while the car is parked. OverDrive only keeps the car's control unit awake, without the car's own sentry mode. If the car still powers its cameras down, Sentry closes the camera until you switch the car on again. Warning: on BYD100F head units a parked camera stream has frozen the car's own cameras (360 and reverse view) until a reboot. Applies from the next time you switch the car off.</div>
                             </div>
                             <div class="setting-control">
                                 <label class="toggle-switch">
                                     <input type="checkbox" id="survByd100fParkedSentry" disabled onchange="SurvSettings.toggleByd100fParkedSentry()">
-                                    <span class="toggle-slider"></span>
-                                </label>
-                            </div>
-                        </div>
-
-                        <!-- BYD100F only (#1911): test switch that lifts the parked window's
-                             4-min camera limit. Shown only while the opt-in above is on
-                             (SurvSettings.applyByd100fParkedSentryUI). Turning ON asks for
-                             confirmation. -->
-                        <div class="setting-row" id="survByd100fParkedNoTimeLimitRow" style="display:none;">
-                            <div class="setting-info">
-                                <div class="setting-name" data-i18n="surveillance.byd100f_parked_no_limit">Test: no 4-minute limit while parked (BYD100F)</div>
-                                <div class="setting-desc" data-i18n="surveillance.byd100f_parked_no_limit_desc">For testing only, off by default. Keeps the parked camera open past the first 4 minutes after you switch the car off, to test whether the car still powers its cameras down at about 5-6 minutes. Sentry still closes the camera as soon as the car starts powering the cameras down. Warning: lifting the limit can lock the car's cameras (360 and reverse view) until the head unit is rebooted.</div>
-                            </div>
-                            <div class="setting-control">
-                                <label class="toggle-switch">
-                                    <input type="checkbox" id="survByd100fParkedNoTimeLimit" disabled onchange="SurvSettings.toggleByd100fParkedNoTimeLimit()">
                                     <span class="toggle-slider"></span>
                                 </label>
                             </div>
@@ -633,13 +616,25 @@
                         <div class="setting-row" data-advanced="1" id="survAssistOffDmsRow">
                             <div class="setting-info">
                                 <div class="setting-name" data-i18n="surveillance.assist_off_dms">Driver monitoring (Cabin Perception) off every time the car turns on</div>
-                                <div class="setting-desc" data-i18n="surveillance.assist_off_dms_desc">Asks the car to turn the driver monitoring switches (monitoring, fatigue, attention) off each time the car turns on. OverDrive cannot see whether the switches really changed, so look in Settings › Cabin Perception on the car.</div>
+                                <div class="setting-desc" data-i18n="surveillance.assist_off_dms_readback_desc">Turns the driver monitoring switches (monitoring, fatigue, attention, or only the distraction alerts, as chosen below) off each time the car turns on, then checks that they are off. If the car turns them back on within the first 5 minutes, OverDrive switches them off again (up to 3 times). Only while the car is stopped, unless &quot;Apply even when already driving&quot; is on.</div>
                             </div>
                             <div class="setting-control">
                                 <label class="toggle-switch">
                                     <input type="checkbox" id="survAssistOffDms" disabled onchange="SurvSettings.toggleAssistOff('dms')">
                                     <span class="toggle-slider"></span>
                                 </label>
+                            </div>
+                        </div>
+                        <div class="setting-row" data-advanced="1" id="survAssistOffDmsModeRow" style="display:none;">
+                            <div class="setting-info">
+                                <div class="setting-name" data-i18n="surveillance.assist_off_dms_mode">Driver monitoring: what to turn off</div>
+                                <div class="setting-desc" data-i18n="surveillance.assist_off_dms_mode_desc">&quot;Distraction alerts only&quot; keeps monitoring and the fatigue warning on and turns only the distraction (attention) alerts off.</div>
+                            </div>
+                            <div class="setting-control">
+                                <select class="select-control" id="survAssistOffDmsMode" disabled onchange="SurvSettings.setAssistOffDmsMode(this.value)">
+                                    <option value="all" data-i18n="surveillance.assist_off_dms_mode_all">All three switches</option>
+                                    <option value="distraction" data-i18n="surveillance.assist_off_dms_mode_distraction">Distraction alerts only</option>
+                                </select>
                             </div>
                         </div>
                         <div class="setting-row" data-advanced="1" id="survAssistOffSlwRow">
@@ -650,6 +645,18 @@
                             <div class="setting-control">
                                 <label class="toggle-switch">
                                     <input type="checkbox" id="survAssistOffSlw" disabled onchange="SurvSettings.toggleAssistOff('slw')">
+                                    <span class="toggle-slider"></span>
+                                </label>
+                            </div>
+                        </div>
+                        <div class="setting-row" data-advanced="1" id="survAssistOffChimeRow">
+                            <div class="setting-info">
+                                <div class="setting-name" data-i18n="surveillance.assist_off_chime">Speed-limit change chime off every time the car turns on</div>
+                                <div class="setting-desc" data-i18n="surveillance.assist_off_chime_desc">Turns off the chime the car plays when the speed limit changes, each time the car turns on, then checks that it is off. If the car turns it back on within the first 5 minutes, OverDrive switches it off again (up to 3 times). Only while the car is stopped, unless &quot;Apply even when already driving&quot; is on.</div>
+                            </div>
+                            <div class="setting-control">
+                                <label class="toggle-switch">
+                                    <input type="checkbox" id="survAssistOffChime" disabled onchange="SurvSettings.toggleAssistOff('chime')">
                                     <span class="toggle-slider"></span>
                                 </label>
                             </div>
@@ -2145,7 +2152,7 @@
     <script src="../shared/update-flow.js?v=8"></script>
     <script src="../shared/settings-hydration.js?v=1"></script>
     <script src="../shared/oem-dashcam-settings.js?v=3"></script>
-    <script src="../shared/surveillance.js?v=impactdeterrent1-cdrstorage1-typeonly1-oemshared1-bydcloudi18n1-survi18n1-slw1-fpsunit1-cloudlock1-assistdrive1-byd100fsentry1-custom3-flat1-recapply1-sentryname1-sentrycap1-criticaldwell1-carpower1-sentryacc1-screenfilter2-parkedslw2-parkedassist2-plainassist1-simplepage1"></script>
+    <script src="../shared/surveillance.js?v=impactdeterrent1-cdrstorage1-typeonly1-oemshared1-bydcloudi18n1-survi18n1-slw1-fpsunit1-cloudlock1-assistdrive1-byd100fsentry1-custom3-flat1-recapply1-sentryname1-sentrycap1-criticaldwell1-carpower1-sentryacc1-screenfilter2-parkedslw2-parkedassist2-plainassist1-simplepage1-di5assist2"></script>
     <script src="../shared/safe-locations.js?v=8"></script>
     <script src="../shared/roi-schedule.js?v=7"></script>
     <script src="../shared/parking-settings.js?v=8"></script>
