@@ -53,6 +53,12 @@
         openai_compatible: { text: [], realtime: [] }
     };
 
+    // The first name of each list is the default voice.
+    var REALTIME_VOICES = {
+        openai: ['marin', 'cedar', 'alloy', 'ash', 'ballad', 'coral', 'echo', 'sage', 'shimmer', 'verse'],
+        gemini: ['Kore', 'Zephyr', 'Puck', 'Charon', 'Fenrir', 'Leda', 'Orus', 'Aoede', 'Callirrhoe', 'Autonoe', 'Enceladus', 'Iapetus', 'Umbriel', 'Algieba', 'Despina', 'Erinome', 'Algenib', 'Rasalgethi', 'Laomedeia', 'Achernar', 'Alnilam', 'Schedar', 'Gacrux', 'Pulcherrima', 'Achird', 'Zubenelgenubi', 'Vindemiatrix', 'Sadachbia', 'Sadaltager', 'Sulafat']
+    };
+
     var GenAI = {
         status: null,
         messages: [],
@@ -344,7 +350,7 @@
             this.setValue('genAiHeaders', this.headersToText(s.customHeaders));
             this.setValue('genAiModel', s.model || '');
             this.setValue('genAiRealtimeModel', s.realtimeModel || '');
-            this.setValue('genAiMaxTokens', s.maxOutputTokens || 1200);
+            this.setValue('genAiMaxTokens', s.maxOutputTokens || 4096);
             this.setValue('genAiInsightSchedule', s.insightSchedule || 'off');
             this.setValue('genAiInsightMode', s.insightMode || 'overview');
             this.setValue(
@@ -523,6 +529,8 @@
                 realtime.style.display =
                     (provider === 'openai' || provider === 'gemini') ? '' : 'none';
             }
+            this.fillVoiceSelect(provider, allowDefault
+                ? '' : (this.status && this.status.realtimeVoice) || '');
             var modelHint = document.getElementById('genAiModelHint');
             if (modelHint) {
                 modelHint.textContent = presets.text.length
@@ -575,6 +583,31 @@
             }
             this.applyModelPreset(
                 selectId, inputId, customFieldId, false);
+        },
+
+        fillVoiceSelect: function (provider, selected) {
+            var select = document.getElementById('genAiRealtimeVoice');
+            var field = document.getElementById('genAiRealtimeVoiceField');
+            var list = REALTIME_VOICES[provider] || [];
+            if (field) field.style.display = list.length ? '' : 'none';
+            if (!select) return;
+            while (select.firstChild) {
+                select.removeChild(select.firstChild);
+            }
+            if (list.length) {
+                var none = document.createElement('option');
+                none.value = '';
+                none.textContent = t('genai.realtime_voice_default',
+                    { voice: list[0] });
+                select.appendChild(none);
+            }
+            for (var i = 0; i < list.length; i++) {
+                var option = document.createElement('option');
+                option.value = list[i];
+                option.textContent = list[i];
+                select.appendChild(option);
+            }
+            select.value = list.indexOf(selected) >= 0 ? selected : '';
         },
 
         applyModelPreset: function (
@@ -634,7 +667,8 @@
                 baseUrl: this.value('genAiBaseUrl'),
                 model: this.value('genAiModel'),
                 realtimeModel: this.value('genAiRealtimeModel'),
-                maxOutputTokens: parseInt(this.value('genAiMaxTokens'), 10) || 1200,
+                realtimeVoice: this.value('genAiRealtimeVoice'),
+                maxOutputTokens: parseInt(this.value('genAiMaxTokens'), 10) || 4096,
                 customHeaders: headers
             };
             var key = this.value('genAiApiKey').trim();
