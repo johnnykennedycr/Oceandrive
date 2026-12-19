@@ -87,6 +87,17 @@ class ClimatePanelOverlay(
         header.addView(chip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
             marginStart = context.dp(10)
         })
+        val power = context.textView(if (climateOn) "Desligar ar" else "Ligar ar", 10.5f,
+            if (climateOn) look.text else look.onAccent, bold = true)
+        power.pillButton(if (climateOn) look.chipBg else look.accent, if (climateOn) look.text else look.onAccent, 14f, 12, 5, 10.5f, true,
+            if (climateOn) LookResolver.withAlpha(look.text, 0.08f) else null)
+        power.setOnClickListener {
+            if (climateOn) send(VehicleCommand(VehicleCommand.CLIMATE_OFF))
+            else send(VehicleCommand.climateOn(Float.NaN))
+        }
+        header.addView(power, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            marginStart = context.dp(8)
+        })
         header.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
         val close = context.textView("Fechar", 12f, look.text, bold = true)
         close.pillButton(look.chipBg, look.text, 12f, 12, 6, 12f, true)
@@ -112,10 +123,10 @@ class ClimatePanelOverlay(
             val rowBtns = context.horizontalRow()
             val minus = context.textView("\u2212", 20f, look.text, bold = true)
             minus.pillButton(look.chipBg, look.text, 16f, 16, 4, 18f, true)
-            minus.setOnClickListener { send(VehicleCommand(VehicleCommand.CLIMATE_STEP_TEMP).also { it.intArg = zone; it.floatArg = -0.5f }) }
+            minus.setOnClickListener { send(VehicleCommand(VehicleCommand.CLIMATE_STEP_TEMP).also { it.intArg = zone; it.floatArg = -1.0f }) }
             val plus = context.textView("+", 20f, look.text, bold = true)
             plus.pillButton(look.chipBg, look.text, 16f, 16, 4, 18f, true)
-            plus.setOnClickListener { send(VehicleCommand(VehicleCommand.CLIMATE_STEP_TEMP).also { it.intArg = zone; it.floatArg = 0.5f }) }
+            plus.setOnClickListener { send(VehicleCommand(VehicleCommand.CLIMATE_STEP_TEMP).also { it.intArg = zone; it.floatArg = 1.0f }) }
             rowBtns.addView(minus, LinearLayout.LayoutParams(context.dp(46), context.dp(38)).apply { marginEnd = context.dp(8) })
             rowBtns.addView(plus, LinearLayout.LayoutParams(context.dp(46), context.dp(38)))
             box.addView(rowBtns)
@@ -309,5 +320,6 @@ class ClimatePanelOverlay(
         )
         note.setPadding(0, context.dp(8), 0, 0)
         content.addView(note)
+        content.applyPressAnimationsRecursively(includeSelf = false)
     }
 }

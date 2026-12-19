@@ -5,7 +5,10 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
+import android.view.animation.OvershootInterpolator
 import android.widget.LinearLayout
 import android.widget.TextView
 
@@ -90,6 +93,33 @@ fun View.setMargins(l: Int = 0, t: Int = 0, r: Int = 0, b: Int = 0) {
     } else if (lp is android.widget.FrameLayout.LayoutParams) {
         lp.setMargins(l, t, r, b)
         layoutParams = lp
+    }
+}
+
+/** Short press-down scale/alpha animation for custom pill keys; returns false so clicks still fire. */
+fun View.pressAnimation() {
+    if (!isClickable) return
+    setOnTouchListener { v, ev ->
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                v.animate().cancel()
+                v.animate().scaleX(0.90f).scaleY(0.90f).alpha(0.82f).setDuration(60L).start()
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                v.animate().cancel()
+                v.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(170L)
+                    .setInterpolator(OvershootInterpolator(1.8f)).start()
+            }
+        }
+        false
+    }
+}
+
+/** Adds [pressAnimation] to the view and every clickable child (for view-based climate controls). */
+fun View.applyPressAnimationsRecursively(includeSelf: Boolean = true) {
+    if (includeSelf) pressAnimation()
+    if (this is ViewGroup) {
+        for (i in 0 until childCount) getChildAt(i).applyPressAnimationsRecursively()
     }
 }
 

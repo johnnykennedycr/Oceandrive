@@ -124,6 +124,26 @@ object ClimateSheetPainter {
             actions.command(if (climateOn) VehicleCommand(VehicleCommand.CLIMATE_OFF) else VehicleCommand.climateOn(Float.NaN))
         }))
 
+        // Explicit power key beside the status chip: "Ligar" is highlighted while the climate is off.
+        val powerLabel = if (climateOn) "Desligar" else "Ligar"
+        val powP = paint(10.5f, if (climateOn) look.text else look.onAccent, true, dim, Paint.Align.CENTER)
+        val powW = powP.measureText(powerLabel) + u * 24f
+        val powRect = RectF(chipRect.right + u * 8f, chipRect.top, chipRect.right + u * 8f + powW, chipRect.bottom)
+        val powKey = "sheet:power"
+        val powPressed = pressedKey == powKey
+        val powFill = when {
+            powPressed -> LookResolver.withAlpha(if (climateOn) look.accent else look.text, 0.30f)
+            climateOn -> look.chipBg
+            else -> look.accent
+        }
+        c.drawRoundRect(powRect, u * 14f, u * 14f, fill(powFill))
+        c.drawRoundRect(powRect, u * 14f, u * 14f, stroke(
+            if (climateOn) LookResolver.withAlpha(look.text, 0.10f) else look.accent, max(1f, u)))
+        c.drawText(powerLabel, powRect.centerX(), baseY(powP, powRect.centerY()), powP)
+        hits.add(BarHit(RectF(powRect), powKey, {
+            actions.command(if (climateOn) VehicleCommand(VehicleCommand.CLIMATE_OFF) else VehicleCommand.climateOn(Float.NaN))
+        }))
+
         val closeP = paint(12f, look.text, true, dim, Paint.Align.CENTER)
         val closeW = closeP.measureText("Fechar") + u * 24f
         val closeRect = RectF(innerR - closeW, headerCy - u * 15f, innerR, headerCy + u * 15f)
@@ -215,10 +235,10 @@ object ClimateSheetPainter {
                 val kMinus = if (isDriver) "sheet:temp_driver_down" else "sheet:temp_pass_down"
                 val kPlus = if (isDriver) "sheet:temp_driver_up" else "sheet:temp_pass_up"
                 button(minus, "\u2212", false, kMinus, {
-                    actions.command(VehicleCommand(VehicleCommand.CLIMATE_STEP_TEMP).also { it.intArg = zone; it.floatArg = -0.5f })
+                    actions.command(VehicleCommand(VehicleCommand.CLIMATE_STEP_TEMP).also { it.intArg = zone; it.floatArg = -1.0f })
                 }, textSize = 17f)
                 button(plus, "+", false, kPlus, {
-                    actions.command(VehicleCommand(VehicleCommand.CLIMATE_STEP_TEMP).also { it.intArg = zone; it.floatArg = 0.5f })
+                    actions.command(VehicleCommand(VehicleCommand.CLIMATE_STEP_TEMP).also { it.intArg = zone; it.floatArg = 1.0f })
                 }, textSize = 17f)
             } else {
                 val pInfo = paint(11f, look.textMuted, false, dim, Paint.Align.CENTER)

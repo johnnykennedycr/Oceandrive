@@ -53,6 +53,7 @@ class SystemBarController(
 
     private var lookCfg: LookConfig = prefs.loadLook()
     private var barCfg: BarConfig = prefs.loadBar()
+    private var rawSnapshot: VehicleSnapshot? = null
     private var snapshot: VehicleSnapshot? = null
     private var summary: JSONObject? = null
     private var rightHandDrive = true
@@ -179,6 +180,12 @@ class SystemBarController(
         }
     }
 
+    private val climateListener = object : ClimateOptimism.Listener {
+        override fun onClimateChanged() {
+            applyOptimisticSnapshot()
+        }
+    }
+
     private val topTick = object : Runnable {
         override fun run() {
             if (topBandShows) maybeRenderTop()
@@ -188,6 +195,7 @@ class SystemBarController(
 
     init {
         refreshLook(force = true)
+        ClimateOptimism.addListener(climateListener)
         rails.addSnapshotListener(snapshotListener)
         rails.addExtensionListener(BarContract.EXTENSION, extensionListener)
         registerPackageReceiver()
@@ -346,11 +354,20 @@ class SystemBarController(
     }
 
     private fun handleSnapshot(s: VehicleSnapshot) {
-        snapshot = s
+        rawSnapshot = s
+        ClimateOptimism.observe(s)
+        snapshot = ClimateOptimism.effective(s)
         if (!barCfg.enabled && !barCfg.topBar && !overlayBarUp) return
         refreshLook(force = false)
         maybeRenderBar()
         maybeRenderTop()
+        maybeRenderSheet()
+    }
+
+    private fun applyOptimisticSnapshot() {
+        val raw = rawSnapshot ?: return
+        snapshot = ClimateOptimism.effective(raw)
+        maybeRenderBar()
         maybeRenderSheet()
     }
 
@@ -779,7 +796,9 @@ class SystemBarController(
                 .append(s?.driverTempC).append(',').append(s?.passengerTempC).append(',')
                 .append(s?.fanLevel).append(',').append(s?.climateZones).append(',')
                 .append(s?.seatHeat?.getOrNull(0)).append(',').append(s?.seatVent?.getOrNull(0)).append(',')
-                .append(s?.defrostFront).append(',').append(s?.defrostRear).append(',').append(s?.recirc)
+                .append(s?.defrostFront).append(',').append(s?.defrostRear).append(',').append(s?.recirc).append(',')
+                .append(s?.sync).append(',').append(s?.airDirection).append(',').append(s?.ventOnly).append(',')
+                .append(s?.acCompressor).append(',').append(s?.steeringHeat)
         }
     }
 
@@ -1197,7 +1216,7 @@ class SystemBarController(
     private val sheetActions = object : SheetActions {
         override fun close() { closeSheet() }
         override fun command(cmd: VehicleCommand) {
-            try { rails.command(cmd, null) } catch (_: Throwable) {}
+            try { ClimateOptimism.send(cmd, rails) } catch (_: Throwable) {}
         }
     }
 

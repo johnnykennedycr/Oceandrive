@@ -98,6 +98,7 @@ class LauncherBar(context: Context, private val host: BarHost) : LinearLayout(co
             addView(View(context), LayoutParams(0, 1, 0.02f))
             addView(nav, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         }
+        applyPressAnimationsRecursively()
     }
 
     private fun iconFor(action: String): Int? = when (action) {
@@ -230,6 +231,18 @@ class LauncherBar(context: Context, private val host: BarHost) : LinearLayout(co
             box.background = gradientBg(LookResolver.chipFill(look, 0.4f), 13f, LookResolver.withAlpha(look.text, 0.06f), 1f, context)
             parent.addView(box, LayoutParams(LayoutParams.WRAP_CONTENT, key).apply { marginEnd = context.dp(5) })
         }
+
+        val powerOn = s?.climateOn == VehicleSnapshot.YES
+        val powerKey = ImageView(context).apply {
+            setImageResource(R.drawable.ic_power)
+            setColorFilter(if (powerOn) look.accent else look.textMuted)
+            setPadding(context.dp(10), context.dp(10), context.dp(10), context.dp(10))
+            contentDescription = if (powerOn) "Desligar ar-condicionado" else "Ligar ar-condicionado"
+            setOnClickListener { host.barClimate("power") }
+            setOnLongClickListener { host.barOpenClimatePanel(); true }
+        }
+        styleKey(powerKey, look, key, highlight = powerOn)
+        parent.addView(powerKey, LayoutParams(key, key).apply { marginEnd = context.dp(5) })
 
         tempKey(true)
 

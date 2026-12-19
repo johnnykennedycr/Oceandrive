@@ -212,6 +212,24 @@ object SystemBarPainter {
 
         fun tempDeci(v: Float): String = if (v.isNaN()) "--\u00B0" else String.format(Locale.US, "%.1f\u00B0", v)
 
+        val powerOn = snap?.climateOn == VehicleSnapshot.YES
+        climateItems.add(CItem(key, "climate:power") { cv, rect, pressed ->
+            drawKeyBg(cv, rect,
+                if (powerOn) LookResolver.withAlpha(look.accent, 0.18f) else LookResolver.chipFill(look, 0.55f),
+                if (powerOn) LookResolver.withAlpha(look.accent, 0.55f) else LookResolver.withAlpha(look.text, 0.07f),
+                if (key >= d * 47f) d * 15f else d * 13f, pressed, look)
+            val icon = context.getDrawable(R.drawable.ic_power)
+            if (icon != null) {
+                val in1 = d * 10f
+                drawDrawable(cv, icon, RectF(rect.left + in1, rect.top + in1, rect.right - in1, rect.bottom - in1),
+                    if (powerOn) look.accent else look.textMuted)
+            } else {
+                val p = paint(15f, if (powerOn) look.accent else look.textMuted, true, dim, Paint.Align.CENTER)
+                cv.drawText("\u23FB", rect.centerX(), centeredBaseline(p, cy), p)
+            }
+            hits.add(BarHit(RectF(rect), "climate:power", { actions.climate("power") }, { actions.openClimate() }))
+        })
+
         fun addTempItem(isDriver: Boolean) {
             val value = tempDeci(if (isDriver) snap?.driverTempC ?: Float.NaN else snap?.passengerTempC ?: Float.NaN)
             val valueW = max(d * 50f, tempValPaint.measureText(value) + valPad)
@@ -219,7 +237,7 @@ object SystemBarPainter {
             val down = if (isDriver) "temp_driver_down" else "temp_pass_down"
             val up = if (isDriver) "temp_driver_up" else "temp_pass_up"
             climateItems.add(CItem(width, "temp:$down") { cv, rect, pressed ->
-                drawKeyBg(cv, rect, LookResolver.chipFill(look, 0.40f), LookResolver.withAlpha(look.text, 0.06f), d * 13f, false, look)
+                drawKeyBg(cv, rect, LookResolver.chipFill(look, 0.40f), LookResolver.withAlpha(look.text, 0.06f), d * 13f, pressed, look)
                 val lc = RectF(rect.left, rect.top, rect.left + chevW, rect.bottom)
                 val rc = RectF(rect.right - chevW, rect.top, rect.right, rect.bottom)
                 cv.drawText("\u2039", lc.centerX(), centeredBaseline(chevPaint, lc.centerY()), chevPaint)
@@ -245,7 +263,7 @@ object SystemBarPainter {
             val width = chevW * 2f + valueW
             val color = if (fanOn) look.accent else look.text
             climateItems.add(CItem(width, "climate:fan_up") { cv, rect, pressed ->
-                drawKeyBg(cv, rect, LookResolver.chipFill(look, 0.40f), LookResolver.withAlpha(look.text, 0.06f), d * 13f, false, look)
+                drawKeyBg(cv, rect, LookResolver.chipFill(look, 0.40f), LookResolver.withAlpha(look.text, 0.06f), d * 13f, pressed, look)
                 val lc = RectF(rect.left, rect.top, rect.left + chevW, rect.bottom)
                 val rc = RectF(rect.right - chevW, rect.top, rect.right, rect.bottom)
                 cv.drawText("\u2039", lc.centerX(), centeredBaseline(chevPaint, lc.centerY()), chevPaint)

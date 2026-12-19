@@ -137,12 +137,25 @@ class OceanLauncherActivity : Activity(), BarHost {
     private var lookInputKey = ""
     private var backgroundKey = ""
     private var pendingSnapshot: VehicleSnapshot? = null
+    private var lastRawSnapshot: VehicleSnapshot? = null
     private var snapshotFlushScheduled = false
     private val snapshotFlushRunnable = Runnable {
         snapshotFlushScheduled = false
         val s = pendingSnapshot ?: return@Runnable
         pendingSnapshot = null
-        if (!isFinishing && !isDestroyed && homeInFront) feed.applySnapshot(s)
+        if (!isFinishing && !isDestroyed && homeInFront) {
+            lastRawSnapshot = s
+            ClimateOptimism.observe(s)
+            feed.applySnapshot(ClimateOptimism.effective(s) ?: s)
+        }
+    }
+    private val climateListener = object : ClimateOptimism.Listener {
+        override fun onClimateChanged() {
+            if (isFinishing || isDestroyed || !homeInFront) return
+            val raw = lastRawSnapshot ?: return
+            val eff = ClimateOptimism.effective(raw) ?: raw
+            feed.applySnapshot(eff)
+        }
     }
     private var lastModeUiAt = 0L
 
@@ -244,6 +257,7 @@ class OceanLauncherActivity : Activity(), BarHost {
         applyImmersive()
         homeInFront = true
         if (::host.isInitialized) host.resume()
+        ClimateOptimism.addListener(climateListener)
         rails.addStateListener(stateListener)
         rails.addSnapshotListener(snapshotListener)
         (application as OceanLauncherApp).acquireRails("activity")
@@ -288,6 +302,7 @@ class OceanLauncherActivity : Activity(), BarHost {
         pendingSnapshot = null
         stopPolling()
         try { unregisterReceiver(mediaReceiver) } catch (_: Throwable) {}
+        ClimateOptimism.removeListener(climateListener)
         rails.removeSnapshotListener(snapshotListener)
         rails.removeStateListener(stateListener)
         (application as OceanLauncherApp).releaseRails("activity")
@@ -319,6 +334,7 @@ class OceanLauncherActivity : Activity(), BarHost {
         paneController?.destroy()
         (application as OceanLauncherApp).systemBar.setOverlayStateListener(null)
         (application as OceanLauncherApp).systemBar.onTopBandChanged = null
+        ClimateOptimism.removeListener(climateListener)
         super.onDestroy()
     }
 
@@ -632,6 +648,7 @@ class OceanLauncherActivity : Activity(), BarHost {
         feed.setWeatherClock24(is24h())
         feed.setUnits(cfg.distanceUnit == "mi", cfg.tyreUnit)
         grid.liveAnimations = cfg.liveCar
+        grid.maxQuality = cfg.car3dMax
         grid.longPressEdit = barCfg.longPressEdit
         grid.refreshHostTheme(l)
         refreshHome()
@@ -729,7 +746,7 @@ class OceanLauncherActivity : Activity(), BarHost {
         for ((_, v) in grid.childViews()) {
             if (v is CarHeroView) {
                 v.prefsTyreUnit = cfg.tyreUnit
-                v.setLook(l, cfg.liveCar)
+                v.setLook(l, cfg.liveCar, cfg.car3dMax)
                 v.setMode(heroMode)
                 v.setVehicle(model, paint, s, summary)
                 v.setSteering(steerNorm)
@@ -860,7 +877,12 @@ class OceanLauncherActivity : Activity(), BarHost {
     private fun onRailsState(state: RailsClient.State, reason: Int) {
         if (state == RailsClient.State.CONNECTED) {
             val s = rails.lastSnapshot()
-            if (s != null && s.live) feed.applySnapshot(s)
+            if (s != null && s.live) {
+                val raw = s.copy()
+                lastRawSnapshot = raw
+                ClimateOptimism.observe(raw)
+                feed.applySnapshot(ClimateOptimism.effective(raw) ?: raw)
+            }
         }
     }
 
@@ -1454,8 +1476,9 @@ class OceanLauncherActivity : Activity(), BarHost {
     private fun showClimatePanel() {
         if (climateOverlay != null) return
         val l = look ?: return
-        val overlay = ClimatePanelOverlay(this, l, feed.lastSnapshot, { cmd ->
-            try { rails.command(cmd, null) } catch (_: Throwable) {}
+        val initial = ClimateOptimism.effective(lastRawSnapshot) ?: feed.lastSnapshot
+        val overlay = ClimatePanelOverlay(this, l, initial, { cmd ->
+            try { ClimateOptimism.send(cmd, rails) } catch (_: Throwable) {}
         }, { closeClimatePanel() })
         climateOverlay = overlay
         root.addView(overlay, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
@@ -1904,7 +1927,7 @@ class OceanLauncherActivity : Activity(), BarHost {
 
     private fun sendCommand(cmd: VehicleCommand, done: (CardOutcome) -> Unit) {
         try {
-            rails.command(cmd, object : RailsClient.CommandCallback {
+            ClimateOptimism.send(cmd, rails, object : RailsClient.CommandCallback {
                 override fun onCommandResult(result: CommandResult) {
                     val outcome = when (result.phase) {
                         CommandResult.PHASE_REQUESTED -> CardOutcome.REQUESTED

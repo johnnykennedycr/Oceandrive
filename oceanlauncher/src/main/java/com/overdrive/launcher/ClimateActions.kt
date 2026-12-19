@@ -15,13 +15,17 @@ object ClimateActions {
             else -> 0
         }
         fun send(cmd: VehicleCommand) {
-            try { rails?.command(cmd, null) } catch (_: Throwable) {}
+            try { ClimateOptimism.send(cmd, rails) } catch (_: Throwable) {}
         }
         when (action) {
-            "temp_driver_up" -> send(VehicleCommand(VehicleCommand.CLIMATE_STEP_TEMP).also { it.intArg = tempZone(true); it.floatArg = 0.5f })
-            "temp_driver_down" -> send(VehicleCommand(VehicleCommand.CLIMATE_STEP_TEMP).also { it.intArg = tempZone(true); it.floatArg = -0.5f })
-            "temp_pass_up" -> send(VehicleCommand(VehicleCommand.CLIMATE_STEP_TEMP).also { it.intArg = tempZone(false); it.floatArg = 0.5f })
-            "temp_pass_down" -> send(VehicleCommand(VehicleCommand.CLIMATE_STEP_TEMP).also { it.intArg = tempZone(false); it.floatArg = -0.5f })
+            "power" -> {
+                val on = s?.climateOn == VehicleSnapshot.YES
+                send(if (on) VehicleCommand(VehicleCommand.CLIMATE_OFF) else VehicleCommand.climateOn(Float.NaN))
+            }
+            "temp_driver_up" -> send(VehicleCommand(VehicleCommand.CLIMATE_STEP_TEMP).also { it.intArg = tempZone(true); it.floatArg = 1.0f })
+            "temp_driver_down" -> send(VehicleCommand(VehicleCommand.CLIMATE_STEP_TEMP).also { it.intArg = tempZone(true); it.floatArg = -1.0f })
+            "temp_pass_up" -> send(VehicleCommand(VehicleCommand.CLIMATE_STEP_TEMP).also { it.intArg = tempZone(false); it.floatArg = 1.0f })
+            "temp_pass_down" -> send(VehicleCommand(VehicleCommand.CLIMATE_STEP_TEMP).also { it.intArg = tempZone(false); it.floatArg = -1.0f })
             "fan_cycle" -> {
                 if (s == null || s.climateOn != VehicleSnapshot.YES) send(VehicleCommand.climateOn(Float.NaN))
                 else {
@@ -31,15 +35,21 @@ object ClimateActions {
                 }
             }
             "fan_up" -> {
-                val cur = if (s == null || s.fanLevel == VehicleSnapshot.UNKNOWN) 0 else s.fanLevel
-                val next = (cur + 1).coerceAtMost(7)
-                if (s == null || s.climateOn != VehicleSnapshot.YES) send(VehicleCommand.climateOn(Float.NaN))
-                send(VehicleCommand(VehicleCommand.CLIMATE_SET_FAN).also { it.intArg = next })
+                val on = s != null && s.climateOn == VehicleSnapshot.YES
+                if (!on) {
+                    send(VehicleCommand.climateOn(Float.NaN))
+                } else {
+                    val cur = if (s == null || s.fanLevel == VehicleSnapshot.UNKNOWN) 0 else s.fanLevel
+                    val next = (cur + 1).coerceIn(1, 7)
+                    if (next != cur) send(VehicleCommand(VehicleCommand.CLIMATE_SET_FAN).also { it.intArg = next })
+                }
             }
             "fan_down" -> {
+                val on = s != null && s.climateOn == VehicleSnapshot.YES
                 val cur = if (s == null || s.fanLevel == VehicleSnapshot.UNKNOWN) 0 else s.fanLevel
-                val next = (cur - 1).coerceAtLeast(0)
-                send(VehicleCommand(VehicleCommand.CLIMATE_SET_FAN).also { it.intArg = next })
+                if (on && cur > 1) {
+                    send(VehicleCommand(VehicleCommand.CLIMATE_SET_FAN).also { it.intArg = (cur - 1).coerceIn(1, 7) })
+                }
             }
             "seat_cycle" -> {
                 val vent = cfg.seatKeys == "ventilation" || cfg.seatKeys == "vent"
@@ -58,6 +68,11 @@ object ClimateActions {
             "recirc" -> {
                 val on = s?.recirc == VehicleSnapshot.YES
                 send(VehicleCommand.climateSwitch(VehicleCommand.CLIMATE_SET_RECIRC, !on))
+            }
+            "ac" -> {
+                val fanOnly = s?.ventOnly == VehicleSnapshot.YES
+                val compressorOn = s?.acCompressor == VehicleSnapshot.YES && !fanOnly
+                send(VehicleCommand.climateSwitch(VehicleCommand.CLIMATE_SET_FAN_ONLY, compressorOn))
             }
         }
     }
