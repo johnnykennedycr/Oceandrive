@@ -140,6 +140,11 @@ public final class LocalCommandSpotter implements AutoCloseable {
     // Enrolled lines ('/'-joined), added to every wake check and command window; empty when none.
     private String personalWake = "";
     private boolean lastWakePersonal;
+    // Extra wake phrases ('/'-joined usable lines) streamed while armed; empty when only "OverDrive" wakes.
+    private String wakeAliasLines = "";
+    private OnlineStream aliasStream;
+    private long fedAlias;
+    private int decodesAlias;
     private OnlineStream stream;
     // A second stream started just ahead of speech that follows a pause; both are decoded.
     private OnlineStream ahead;
@@ -252,6 +257,77 @@ public final class LocalCommandSpotter implements AutoCloseable {
         personalWake = lines == null ? "" : lines.trim();
     }
 
+    /** Extra wake-phrase keyword lines ('/'-joined); null or empty streams nothing while armed. */
+    public synchronized void setWakeAliases(String lines) {
+        String clean = lines == null ? "" : lines.trim();
+        if (clean.equals(wakeAliasLines)) return;
+        wakeAliasLines = clean;
+        releaseAliasStream();
+    }
+
+    public synchronized boolean hasWakeAliases() {
+        return !wakeAliasLines.isEmpty();
+    }
+
+    /** Opens the stream that listens for the selected wake phrases until a turn starts. */
+    public synchronized void beginWakeAliases() {
+        releaseAliasStream();
+        if (closed || wakeAliasLines.isEmpty()) return;
+        try {
+            aliasStream = spotter.createStream(wakeAliasLines);
+            fedAlias = 0;
+            decodesAlias = 0;
+        } catch (Throwable t) {
+            aliasStream = null;
+            Log.w(TAG, "Could not open the wake alias stream: " + t);
+        }
+    }
+
+    public synchronized void endWakeAliases() {
+        releaseAliasStream();
+    }
+
+    /**
+     * Feeds 16 kHz mono PCM to the wake-alias stream while armed; returns a wake match with the
+     * phrase offsets (from the end of the fed audio) when one of the aliases completes, else null.
+     */
+    public synchronized Match processWakeAlias(short[] pcm, int offset, int length) {
+        if (closed || aliasStream == null || pcm == null || length <= 0
+                || offset < 0 || offset > pcm.length - length) {
+            return null;
+        }
+        if (samples.length != length) samples = new float[length];
+        for (int i = 0; i < length; i++) samples[i] = pcm[offset + i] / 32768f;
+        Match found = null;
+        try {
+            OnlineStream s = aliasStream;
+            s.acceptWaveform(samples, SAMPLE_RATE);
+            fedAlias += length;
+            while (spotter.isReady(s)) {
+                spotter.decode(s);
+                decodesAlias++;
+                KeywordSpotterResult result = spotter.getResult(s);
+                String tag = result.getKeyword();
+                if (tag == null || tag.isEmpty()) continue;
+                String cleanTag = tag.trim();
+                long startOffset = phraseStartOffset(result, fedAlias);
+                long endOffset = phraseLastTokenOffset(result, fedAlias);
+                spotter.reset(s);
+                fedAlias = Math.max(0L, fedAlias - (long) decodesAlias * SAMPLES_PER_DECODE);
+                decodesAlias = 0;
+                if (WakeAliases.TAG.equals(cleanTag) && found == null) {
+                    found = new Match(INTENT_WAKE, new JSONObject(), "OverDrive",
+                            -1, startOffset, endOffset);
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Wake alias decode failed; closing the alias stream: " + t);
+            releaseAliasStream();
+            return null;
+        }
+        return found;
+    }
+
     /** The last {@link #verifyWake} hit came from an enrolled line. */
     public synchronized boolean lastWakeWasPersonal() {
         return lastWakePersonal;
@@ -262,7 +338,7 @@ public final class LocalCommandSpotter implements AutoCloseable {
     }
 
     private static boolean isWakeTag(String tag) {
-        return WAKE_TAG.equals(tag) || PERSONAL_WAKE_TAG.equals(tag);
+        return WAKE_TAG.equals(tag) || PERSONAL_WAKE_TAG.equals(tag) || WakeAliases.TAG.equals(tag);
     }
 
     /** Opens a fresh command window with that locale's phrases (English when unsupported). */
@@ -541,6 +617,7 @@ public final class LocalCommandSpotter implements AutoCloseable {
         if (closed) return;
         closed = true;
         releaseStream();
+        releaseAliasStream();
         try {
             spotter.release();
         } catch (Throwable t) {
@@ -587,6 +664,18 @@ public final class LocalCommandSpotter implements AutoCloseable {
     private void releaseAhead() {
         OnlineStream s = ahead;
         ahead = null;
+        if (s == null) return;
+        try {
+            s.release();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void releaseAliasStream() {
+        OnlineStream s = aliasStream;
+        aliasStream = null;
+        fedAlias = 0;
+        decodesAlias = 0;
         if (s == null) return;
         try {
             s.release();

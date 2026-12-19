@@ -6,6 +6,21 @@
     var MIN_REFRESH_GAP_MS = 2000;
     var FOLLOW_UP_MAX_S = 15;
     var MODES = ['local', 'hybrid', 'genai'];
+    var WAKE_ALIAS_MAX = 4;
+    var WAKE_ALIASES = [
+        { id: 'ei_overdrive', label: 'Ei / Hey OverDrive' },
+        { id: 'oi_overdrive', label: 'Oi OverDrive' },
+        { id: 'ola_overdrive', label: 'Ol\u00e1 OverDrive' },
+        { id: 'ok_overdrive', label: 'OK OverDrive' },
+        { id: 'ei_assistente', label: 'Ei Assistente' },
+        { id: 'oi_assistente', label: 'Oi Assistente' },
+        { id: 'ei_ocean', label: 'Ei Ocean' },
+        { id: 'oi_ocean', label: 'Oi Ocean' },
+        { id: 'ei_carro', label: 'Ei Carro' },
+        { id: 'oi_carro', label: 'Oi Carro' },
+        { id: 'ei_jarvis', label: 'Ei Jarvis' },
+        { id: 'oi_jarvis', label: 'Oi Jarvis' }
+    ];
 
     // English fallbacks for the i18n shim only; web/i18n/en.json is the source of truth.
     var EN = {
@@ -44,6 +59,9 @@
         direct_fallback_desc: 'Hands-free assistant only. If the car\'s privacy proxy accepts the connection but relays nothing for 5 seconds, the voice session is retried once over the car\'s own internet connection. The AI provider then sees the car\'s IP address. Off by default.',
         wake_word_title: 'Listen for the wake word',
         wake_word_desc: 'Wakes the assistant when you say “OverDrive”. Turn off to start it only with a mapped button, such as the voice button on the steering wheel; the cabin microphones then run only while you are talking.',
+        wake_aliases_title: 'Other wake words',
+        wake_aliases_desc: 'Also wake the assistant with these phrases, besides “OverDrive”. Pick up to 4; they are recognised on the car.',
+        wake_aliases_limit: 'Up to 4 extra wake words.',
         pause_media_title: 'Pause media while listening',
         pause_media_desc: 'When music or a podcast is playing, saying “OverDrive” pauses it for the command and resumes it afterwards. Turn off to only lower its volume instead.',
         resume_media_title: 'Resume media afterwards',
@@ -189,6 +207,7 @@
         init: function () {
             if (!$('voiceAssistantCard')) return;
             this.buildFollowUpOptions();
+            this.buildWakeAliases();
             this.bind();
             this.render();
             this.onVisibilityChanged();
@@ -312,6 +331,58 @@
             if (select) select.addEventListener('change', function () {
                 self.save(toPatch(this.value));
             });
+        },
+
+        buildWakeAliases: function () {
+            var list = $('voiceWakeAliases');
+            if (!list) return;
+            while (list.firstChild) list.removeChild(list.firstChild);
+            var self = this;
+            for (var i = 0; i < WAKE_ALIASES.length; i++) {
+                (function (alias) {
+                    var button = document.createElement('button');
+                    button.type = 'button';
+                    button.className = 'btn btn-secondary voice-alias-btn';
+                    button.setAttribute('data-alias', alias.id);
+                    button.setAttribute('aria-pressed', 'false');
+                    button.textContent = alias.label;
+                    button.addEventListener('click', function () {
+                        self.toggleWakeAlias(alias.id);
+                    });
+                    list.appendChild(button);
+                })(WAKE_ALIASES[i]);
+            }
+        },
+
+        toggleWakeAlias: function (id) {
+            if (this.busy || !this.config) return;
+            var current = (this.config.wakeAliases || []).slice();
+            var at = current.indexOf(id);
+            if (at >= 0) {
+                current.splice(at, 1);
+            } else {
+                if (current.length >= WAKE_ALIAS_MAX) {
+                    this.toast(t('wake_aliases_limit'), 'error');
+                    return;
+                }
+                current.push(id);
+            }
+            this.save({ wakeAliases: current });
+        },
+
+        renderWakeAliases: function (locked) {
+            var list = $('voiceWakeAliases');
+            if (!list) return;
+            var selected = (this.config && this.config.wakeAliases) || [];
+            var full = selected.length >= WAKE_ALIAS_MAX;
+            var buttons = list.querySelectorAll('.voice-alias-btn');
+            for (var i = 0; i < buttons.length; i++) {
+                var id = buttons[i].getAttribute('data-alias');
+                var on = selected.indexOf(id) >= 0;
+                buttons[i].className = 'btn voice-alias-btn ' + (on ? 'btn-primary' : 'btn-secondary');
+                buttons[i].setAttribute('aria-pressed', on ? 'true' : 'false');
+                buttons[i].disabled = !!locked || (!on && full);
+            }
         },
 
         buildFollowUpOptions: function () {
@@ -702,6 +773,7 @@
                 wakeWord.checked = !config || config.wakeWord !== false;
                 wakeWord.disabled = locked;
             }
+            this.renderWakeAliases(locked);
             var pauseMedia = $('voicePauseMediaWhileListening');
             if (pauseMedia) {
                 // Default on: a missing field (older daemon) renders as checked like the config default.

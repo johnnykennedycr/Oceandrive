@@ -1,5 +1,8 @@
 package com.overdrive.app.voice;
 
+import com.overdrive.app.voice.local.WakeAliases;
+
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 /** Immutable view of the {@code voiceAssistant} config section, shared by the daemon and app. */
@@ -72,6 +75,8 @@ public final class VoiceAssistantConfig {
      * microphones run only during a turn started by a mapped key.
      */
     public final boolean wakeWord;
+    /** Extra wake phrases (ids from {@link WakeAliases}) besides "OverDrive". */
+    public final java.util.List<String> wakeAliases;
     public final int uplinkFrameMs;
     /**
      * Far-field only: when the proxied realtime connect fails or hangs, the daemon may retry ONCE
@@ -170,7 +175,7 @@ public final class VoiceAssistantConfig {
                                  boolean wakeInputDenoised, boolean denoiseSpeech, boolean fullDuplex,
                                  String endOfSpeechPatience,
                                  double echoRejectLikeness, double bargeInMinErleDb,
-                                 boolean wakeWord) {
+                                 boolean wakeWord, java.util.List<String> wakeAliases) {
         this.enabled = enabled;
         this.mode = mode;
         this.sensitivity = sensitivity;
@@ -202,6 +207,7 @@ public final class VoiceAssistantConfig {
         this.echoRejectLikeness = echoRejectLikeness;
         this.bargeInMinErleDb = bargeInMinErleDb;
         this.wakeWord = wakeWord;
+        this.wakeAliases = wakeAliases == null ? java.util.Collections.emptyList() : wakeAliases;
     }
 
     /** Cheapest possible enabled check for the poll tick: no allocation beyond the lookup. */
@@ -258,7 +264,20 @@ public final class VoiceAssistantConfig {
                         ECHO_REJECT_MIN, ECHO_REJECT_MAX, MediaWakeGate.ECHO_REJECT_DEFAULT),
                 clampDouble(section.optDouble("bargeInMinErleDb", BARGE_IN_MIN_ERLE_DB_DEFAULT),
                         BARGE_IN_MIN_ERLE_DB_MIN, BARGE_IN_MIN_ERLE_DB_MAX, BARGE_IN_MIN_ERLE_DB_DEFAULT),
-                section.optBoolean("wakeWord", true));
+                section.optBoolean("wakeWord", true),
+                parseWakeAliases(section));
+    }
+
+    /** Selected alias ids in catalogue order; unknown entries stored by hand are ignored. */
+    static java.util.List<String> parseWakeAliases(JSONObject section) {
+        JSONArray raw = section == null ? null : section.optJSONArray("wakeAliases");
+        if (raw == null) return java.util.Collections.emptyList();
+        java.util.List<String> ids = new java.util.ArrayList<>();
+        for (int i = 0; i < raw.length(); i++) {
+            String id = raw.optString(i, "");
+            if (WakeAliases.isId(id)) ids.add(id);
+        }
+        return WakeAliases.clean(ids);
     }
 
     /** One trained person: their lines, cutoffs and when they trained. */
@@ -497,6 +516,7 @@ public final class VoiceAssistantConfig {
             json.put("audioChannel", audioChannel);
             json.put("commandLanguage", commandLanguage);
             json.put("wakeWord", wakeWord);
+            json.put("wakeAliases", new JSONArray(wakeAliases));
             json.put("uplinkFrameMs", uplinkFrameMs);
             json.put("realtimeDirectFallback", realtimeDirectFallback);
             json.put("pauseMediaWhileListening", pauseMediaWhileListening);
@@ -572,6 +592,24 @@ public final class VoiceAssistantConfig {
                 Object w = patch.opt("wakeWord");
                 if (!(w instanceof Boolean)) throw new IllegalArgumentException("wakeWord must be true or false");
                 out.put("wakeWord", w);
+            }
+            if (patch.has("wakeAliases")) {
+                Object v = patch.get("wakeAliases");
+                if (!(v instanceof JSONArray)) throw new IllegalArgumentException("wakeAliases must be an array");
+                JSONArray raw = (JSONArray) v;
+                if (raw.length() > WakeAliases.MAX_SELECTED) {
+                    throw new IllegalArgumentException("wakeAliases accepts at most "
+                            + WakeAliases.MAX_SELECTED + " phrases");
+                }
+                java.util.List<String> ids = new java.util.ArrayList<>();
+                for (int i = 0; i < raw.length(); i++) {
+                    Object item = raw.opt(i);
+                    if (!(item instanceof String) || !WakeAliases.isId((String) item)) {
+                        throw new IllegalArgumentException("Unknown wake phrase: " + item);
+                    }
+                    if (!ids.contains((String) item)) ids.add((String) item);
+                }
+                out.put("wakeAliases", new JSONArray(WakeAliases.clean(ids)));
             }
             if (patch.has("commandLanguage")) {
                 String l = patch.optString("commandLanguage", "");
@@ -668,6 +706,7 @@ public final class VoiceAssistantConfig {
         return other != null
                 && enabled == other.enabled
                 && wakeWord == other.wakeWord
+                && wakeAliases.equals(other.wakeAliases)
                 && mode.equals(other.mode)
                 && sensitivity.equals(other.sensitivity)
                 && commandLanguage.equals(other.commandLanguage)

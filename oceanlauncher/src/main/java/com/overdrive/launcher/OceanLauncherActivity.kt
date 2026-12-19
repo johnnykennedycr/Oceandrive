@@ -981,6 +981,7 @@ class OceanLauncherActivity : Activity(), BarHost {
             else -> envPlace
         }
         val clear = cfg.theme == ThemeChoice.CLEAR
+        val radios = TopBarActions.readRadios(applicationContext)
         val miles = cfg.distanceUnit == "mi"
         val distUnit = if (miles) "mi" else "km"
         fun dist(km: Int): Int = if (miles) (km * 0.621371f).roundToInt() else km
@@ -1005,7 +1006,8 @@ class OceanLauncherActivity : Activity(), BarHost {
             greeting, now.get(Calendar.DAY_OF_MONTH), now.get(Calendar.HOUR_OF_DAY), now.get(Calendar.MINUTE),
             soc, range, gear, outside, pmIn, pmOut, place, nextText, mode, editMode,
             cfg.clock24, barCfg.stripHidden, isLightText(l), barCfg.topBar, s?.sentryArmed, s?.climateOn,
-            feed.weatherTemperature(), feed.airQuality(), locationLabel, clear, cfg.distanceUnit, homeStatus.toString()
+            feed.weatherTemperature(), feed.airQuality(), locationLabel, clear, cfg.distanceUnit, homeStatus.toString(),
+            radios.signature()
         ).joinToString("|")
         if (!force && sig == topStripSig) return
         topStripSig = sig
@@ -1067,14 +1069,6 @@ class OceanLauncherActivity : Activity(), BarHost {
         }
 
         if ((barCfg.stripHidden and (1 shl 2)) == 0) chip("Gear $gear") { launchOverDrivePage("vehicle") }
-        if ((barCfg.stripHidden and (1 shl 0)) == 0) {
-            val batText = buildString {
-                if (s != null && s.chargeState == VehicleSnapshot.CHARGE_CHARGING) append("\u26A1 ")
-                if (soc != null) append("$soc%") else append("--%")
-                if (range != null && range > 0) append(" · ${dist(range)} $distUnit")
-            }
-            chip(batText) { launchOverDrivePage("dashboard") }
-        }
         if ((barCfg.stripHidden and (1 shl 5)) == 0 && outside != null) chip(String.format(Locale.US, "%.0f°", outside))
         if ((barCfg.stripHidden and (1 shl 6)) == 0 && (pmIn != null || pmOut != null)) {
             val t = if (pmIn != null && pmOut != null) "PM2.5 $pmIn · $pmOut" else "PM2.5 ${pmIn ?: pmOut}"
@@ -1089,13 +1083,8 @@ class OceanLauncherActivity : Activity(), BarHost {
             chip(if (armed) "\u25C8 Sentry ON" else "\u25C8 Sentry") { launchOverDrivePage("sentry") }
         }
 
-        // connections (Clear's header has none)
-        if (!clear && (barCfg.stripHidden and (1 shl 1)) == 0) {
-            val conn = connectionSummary()
-            chip(conn) { showConnectionsDialog() }
-        }
-
-        // clock
+        // connections (Clear's header has none): replaced by the individual Wi-Fi / 4G buttons below.
+        // Right cluster, left to right: clock+date, Wi-Fi, 4G, battery/range, AI assistant.
         val clockCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.END
@@ -1114,7 +1103,55 @@ class OceanLauncherActivity : Activity(), BarHost {
             letterSpacing = 0.1f
             gravity = Gravity.END
         })
-        topStrip.addView(clockCol, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        topStrip.addView(clockCol, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = dp(8)
+        })
+
+        fun radioChip(text: String, on: Boolean, radio: String): TextView {
+            val live = 0xFF45D483.toInt()
+            val fg = if (on) live else l.textMuted
+            val bg = if (on) LookResolver.withAlpha(live, .20f) else LookResolver.chipFill(l, .82f)
+            val stroke = if (on) LookResolver.withAlpha(live, .45f) else LookResolver.withAlpha(l.text, .08f)
+            val c = contextTextView(text, 11f, fg, bold = true)
+            c.pillButton(bg, fg, 14f, 10, 5, 11f, true, stroke)
+            c.contentDescription = when (radio) {
+                "wifi" -> if (on) "Desligar Wi-Fi" else "Ligar Wi-Fi"
+                else -> if (on) "Desligar dados móveis" else "Ligar dados móveis"
+            }
+            c.setOnClickListener { toggleTopRadio(radio) }
+            topStrip.addView(c, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = dp(6)
+            })
+            return c
+        }
+
+        if ((barCfg.stripHidden and (1 shl 1)) == 0) {
+            radioChip("Wi-Fi", radios.wifiOn, "wifi")
+            radioChip("4G", radios.mobileOn, "data")
+        }
+        if ((barCfg.stripHidden and (1 shl 0)) == 0) {
+            val batText = buildString {
+                if (s != null && s.chargeState == VehicleSnapshot.CHARGE_CHARGING) append("\u26A1 ")
+                if (soc != null) append("$soc%") else append("--%")
+                if (range != null && range > 0) append(" · ${dist(range)} $distUnit")
+            }
+            chip(batText) { launchOverDrivePage("dashboard") }
+        }
+        val ai = contextTextView("IA", 11f, l.onAccent, bold = true)
+        ai.pillButton(LookResolver.withAlpha(l.accent, .90f), l.onAccent, 14f, 11, 5, 11f, true,
+            LookResolver.withAlpha(l.accent, .60f))
+        ai.contentDescription = "Assistente IA"
+        ai.setOnClickListener {
+            TopBarActions.requestAssistant(this) { launchOverDrivePage("assistant_voice") }
+        }
+        topStrip.addView(ai, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+    }
+
+    private fun toggleTopRadio(radio: String) {
+        TopBarActions.toggleRadio(this, radio) {
+            renderTopStrip(force = true)
+            handler.postDelayed({ renderTopStrip(force = true) }, 700L)
+        }
     }
 
     private fun isLightText(l: ResolvedLook) = l.isLight

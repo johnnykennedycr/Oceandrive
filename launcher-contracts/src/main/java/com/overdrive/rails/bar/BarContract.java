@@ -156,6 +156,11 @@ public final class BarContract {
      * the front; no chips clears them, and so does the main app's process dying ({@link HomeStatus#EXTRA_ALIVE}).
      */
     public static final String ACTION_HOME_STATUS = "com.overdrive.launcher.action.HOME_STATUS";
+    /**
+     * Sent to the main app by the launcher's top bar to start a push-to-talk turn now. The app
+     * process forwards it to its running voice assistant; no extras.
+     */
+    public static final String ACTION_VOICE_PTT = "com.overdrive.app.action.VOICE_PTT";
     public static final String OPEN_HOME = "home";
     public static final String OPEN_DRAWER = "drawer";
     public static final String OPEN_BAR_EDITOR = "bar_editor";

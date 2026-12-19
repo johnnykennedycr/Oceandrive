@@ -349,6 +349,18 @@
             flex: 0 0 auto;
         }
 
+        .voice-alias-list {
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: flex-end;
+            gap: 8px;
+            max-width: 460px;
+        }
+        .voice-alias-list .btn {
+            margin: 0;
+            white-space: nowrap;
+        }
+
         .assistant-page select.md-input { touch-action: manipulation; }
         .ai-actions { display: flex; flex-wrap: wrap; margin: 16px 0 -8px; }
         .ai-actions > * { margin: 0 8px 8px 0; }
@@ -1243,6 +1255,16 @@
                                 </div>
                             </div>
 
+                            <div class="setting-row" id="voiceWakeAliasesRow">
+                                <div class="setting-info">
+                                    <div class="setting-name" data-i18n="voice_assistant.wake_aliases_title">Other wake words</div>
+                                    <div class="setting-desc" data-i18n="voice_assistant.wake_aliases_desc">Also wake the assistant with these phrases, besides “OverDrive”. Pick up to 4; they are recognised on the car.</div>
+                                </div>
+                                <div class="setting-control">
+                                    <div class="voice-alias-list" id="voiceWakeAliases" role="group" aria-label="Other wake words"></div>
+                                </div>
+                            </div>
+
                             <div class="setting-row">
                                 <div class="setting-info">
                                     <div class="setting-name" data-i18n="voice_assistant.pause_media_title">Pause media while listening</div>
@@ -1344,7 +1366,7 @@
     <script src="../shared/core.js?v=33"></script>
     <script src="../shared/update-flow.js?v=8"></script>
     <script src="../shared/genai.js?v=23"></script>
-    <script src="../shared/voice-assistant.js?v=15"></script>
+    <script src="../shared/voice-assistant.js?v=16"></script>
     <script src="../shared/trip-briefing.js?v=3"></script>
     <script>
         function toggleSidebar() {

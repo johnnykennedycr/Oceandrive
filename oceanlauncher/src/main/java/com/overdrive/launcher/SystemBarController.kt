@@ -36,6 +36,7 @@ import java.net.URL
 import java.util.Calendar
 import java.util.concurrent.Executors
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * Renders and drives the OverDrive system bar (rails extension "bar"): draws the bar into the
@@ -56,6 +57,8 @@ class SystemBarController(
     private var rawSnapshot: VehicleSnapshot? = null
     private var snapshot: VehicleSnapshot? = null
     private var summary: JSONObject? = null
+    private var calibratedRangeKm: Int? = null
+    private var topRadios: TopRadios = TopBarActions.readRadios(context)
     private var rightHandDrive = true
     private var apps: List<AppEntry> = emptyList()
     private var appsVersion = 0
@@ -188,8 +191,17 @@ class SystemBarController(
 
     private val topTick = object : Runnable {
         override fun run() {
+            refreshTopRadios()
             if (topBandShows) maybeRenderTop()
             main.postDelayed(this, 15_000L)
+        }
+    }
+
+    private fun refreshTopRadios() {
+        val next = TopBarActions.readRadios(context)
+        if (next != topRadios) {
+            topRadios = next
+            lastTopSig = ""
         }
     }
 
@@ -202,6 +214,7 @@ class SystemBarController(
         registerHomeStatusReceiver()
         loadApps(force = false)
         poll.scheduleWithFixedDelay({ pollSummary() }, 0L, 4L, java.util.concurrent.TimeUnit.SECONDS)
+        poll.scheduleWithFixedDelay({ pollCalibratedRange() }, 1L, 15L, java.util.concurrent.TimeUnit.SECONDS)
         if (barCfg.enabled || barCfg.topBar) acquireLease()
         main.postDelayed(topTick, 15_000L)
     }
@@ -373,6 +386,7 @@ class SystemBarController(
 
     private fun handleSummary(o: JSONObject) {
         summary = o
+        refreshTopRadios()
         val side = o.optJSONObject("vehicle")?.optString("driveSide", "rhd") ?: "rhd"
         val rhd = side == "rhd"
         var changed = false
@@ -415,6 +429,41 @@ class SystemBarController(
         val o = try { JSONObject(body) } catch (_: Throwable) { return }
         if (o.optBoolean("unchanged", false)) return
         main.post { handleSummary(o) }
+    }
+
+    /** Learned range (`calibrated_range_km`) for the top band's battery chip. */
+    private fun pollCalibratedRange() {
+        val code: Int
+        val body: String
+        val conn = try {
+            (URL("http://127.0.0.1:8080/api/widgets/values").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 1500
+                readTimeout = 2200
+                requestMethod = "GET"
+            }
+        } catch (_: Throwable) {
+            return
+        }
+        try {
+            code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            body = try { stream?.bufferedReader()?.use { it.readText() }.orEmpty() } catch (_: Throwable) { "" }
+        } catch (_: Throwable) {
+            return
+        } finally {
+            try { conn.disconnect() } catch (_: Throwable) {}
+        }
+        if (code !in 200..299) return
+        val o = try { JSONObject(body) } catch (_: Throwable) { return }
+        val values = o.optJSONObject("values") ?: return
+        val raw = values.optDouble("calibrated_range_km", Double.NaN)
+        val cal = if (raw.isFinite() && raw > 0.0) raw.roundToInt() else null
+        main.post {
+            if (cal != calibratedRangeKm) {
+                calibratedRangeKm = cal
+                maybeRenderTop()
+            }
+        }
     }
 
     // ── Rails extension / attachment ───────────────────────────────────────────────────────────────────────────
@@ -870,6 +919,7 @@ class SystemBarController(
             append('|').append(env?.optString("place")).append(',').append(env?.optDouble("tempC"))
             append('|').append(range?.optDouble("socPct")).append(',').append(range?.optDouble("totalKm"))
             append('|').append(summary?.optJSONObject("charging")?.optBoolean("active"))
+            append('|').append(calibratedRangeKm).append('|').append(topRadios.signature())
             append('|').append(lookCfg.clock24).append(',').append(lookCfg.distanceUnit)
             val cal = Calendar.getInstance()
             append('|').append(cal.get(Calendar.DAY_OF_YEAR)).append(',')
@@ -910,7 +960,9 @@ class SystemBarController(
                     c, slot.width, slot.height, slot.dpi,
                     context.resources.configuration.fontScale,
                     context, lk, cfg, snapshot, summary, rightHandDrive,
-                    homeStatus, is24, miles, pressedTopKey, topHits, topActions
+                    homeStatus, is24, miles, calibratedRangeKm,
+                    topRadios.wifiOn, topRadios.mobileOn,
+                    pressedTopKey, topHits, topActions
                 )
             }
         }
@@ -1223,6 +1275,23 @@ class SystemBarController(
     private val topActions = object : TopActions {
         override fun openPage(page: String) = launchCorePage(page)
         override fun openEditor() = openLauncherScreen(BarContract.OPEN_BAR_EDITOR)
+
+        override fun toggleRadio(radio: String) {
+            topRadios = if (radio == "wifi") topRadios.copy(wifiOn = !topRadios.wifiOn)
+            else topRadios.copy(mobileOn = !topRadios.mobileOn)
+            lastTopSig = ""
+            renderTop(force = true)
+            TopBarActions.toggleRadio(context, radio) {
+                main.postDelayed({
+                    refreshTopRadios()
+                    renderTop(force = true)
+                }, 450L)
+            }
+        }
+
+        override fun openAssistant() {
+            TopBarActions.requestAssistant(context) { launchCorePage("assistant_voice") }
+        }
     }
 
     private fun handleNav(action: String) {

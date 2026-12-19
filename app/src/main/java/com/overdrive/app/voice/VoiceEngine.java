@@ -20,6 +20,7 @@ import com.overdrive.app.voice.local.CommandVad;
 import com.overdrive.app.voice.local.LocalCommandSpotter;
 import com.overdrive.app.voice.local.PhoneDecoder;
 import com.overdrive.app.voice.local.SpeechDenoiser;
+import com.overdrive.app.voice.local.WakeAliases;
 import com.overdrive.app.voice.local.WakeEnrollment;
 import com.overdrive.app.voice.ui.VoiceOrbView;
 import com.overdrive.app.voice.ui.VoiceOverlay;
@@ -744,11 +745,13 @@ final class VoiceEngine implements PcmSink {
         if (paused) {
             wantsCapture = false;
             captureOff();
+            if (spotter != null) spotter.endWakeAliases();
             Log.i(TAG, "Wake word paused: OverDrive steps back");
         } else if (wake != null) {
             wake.reset();
             refractoryUntil = SystemClock.elapsedRealtime() + REFRACTORY_MS;
             ring.skipToLatest();
+            restartWakeAliases();
             captureOn();
             Log.i(TAG, "Wake word listening again");
         }
@@ -1248,12 +1251,23 @@ final class VoiceEngine implements PcmSink {
                 if (spotter.knowsTokens(tokens)) usable.add(line);
             }
             spotter.setPersonalWake(String.join("/", usable));
+            spotter.setWakeAliases(WakeAliases.keywordLines(cfg.wakeAliases));
         }
         if (wake != null) {
             double personal = personalCutoff(cfg, false);
             wake.setCutoffOverride(Double.isNaN(personal) ? Float.NaN : (float) personal);
         }
+        restartWakeAliases();
         applyVoiceMatch(cfg);
+    }
+
+    /** Opens (or closes) the stream that listens for the extra wake phrases while armed. */
+    private void restartWakeAliases() {
+        if (spotter == null) return;
+        spotter.endWakeAliases();
+        if (running && phase == ARMED && wake != null && !paused && spotter.hasWakeAliases()) {
+            spotter.beginWakeAliases();
+        }
     }
 
     /** Loads the voices' templates on the io executor when their references change, and drops orphaned files. */
@@ -1343,8 +1357,15 @@ final class VoiceEngine implements PcmSink {
         }
         if (phase == ARMED) {
             remember(chunk, n);
+            // The alias stream follows every armed chunk so its timestamps stay aligned with history.
+            LocalCommandSpotter.Match aliasWake = spotter != null && wake != null && !paused
+                    ? spotter.processWakeAlias(chunk, 0, n) : null;
             if (muted) {
                 verifyDueAt = -1;
+                return;
+            }
+            if (aliasWake != null && now >= refractoryUntil && !paused) {
+                onAliasWake(aliasWake, now);
                 return;
             }
             boolean fired = false;
@@ -1757,6 +1778,48 @@ final class VoiceEngine implements PcmSink {
         c.tookMs = (int) (SystemClock.elapsedRealtime() - started);
     }
 
+    /** A configured extra wake phrase was spotted by the keyword stream; start a turn like a verified wake. */
+    private void onAliasWake(LocalCommandSpotter.Match m, long now) {
+        if (phase != ARMED || wake == null) return;
+        if (com.overdrive.app.audio.AppAudioCaptureController.fieldCaptureRunning()) {
+            host.onActivity();
+            return;
+        }
+        WakeCheck c = new WakeCheck();
+        c.pcm = new short[VERIFY_SAMPLES];
+        c.n = copyHistoryTail(c.pcm);
+        c.endPos = historyWritten;
+        c.level = speechLevel(c.pcm, c.n);
+        if (c.n <= 0) return;
+        long endAbs = historyWritten
+                - (m != null && m.phraseEndOffset >= 0 ? m.phraseEndOffset : RATE / 4);
+        long windowStart = c.endPos - c.n;
+        endAbs = Math.max(windowStart, Math.min(c.endPos, endAbs));
+        c.end = (int) (endAbs - windowStart);
+        c.gain = Math.max(MIN_GAIN, Math.min(MAX_GAIN, TARGET_SPEECH_RMS / Math.max(c.level, 1f)));
+        c.peak = wake.modelCutoff();
+        c.media = mediaActive;
+        c.healthy = echoHealthy();
+        c.guarded = c.media && !c.healthy;
+        c.echo = c.media ? echoLikeness(Math.min(c.n, ECHO_WINDOW_SAMPLES)) : Float.NaN;
+        if (MediaWakeGate.rejectAsEcho(c.media, c.echo, config.echoRejectLikeness)) {
+            c.by = "echo";
+            c.turnAt = turn;
+            c.firedAtMs = now;
+            c.tookMs = 0;
+            verifyDueAt = -1;
+            onWakeVerdict(c);
+            return;
+        }
+        c.by = "alias";
+        c.heard = true;
+        c.turnAt = turn;
+        c.firedAtMs = now;
+        c.tookMs = 0;
+        verifyDueAt = -1;
+        onWakeVerdict(c);
+    }
+
     /** Consumer: the verdict of a check, dropped when the engine left ARMED (or re-armed) meanwhile. */
     private void onWakeVerdict(WakeCheck c) {
         verifyMsUsed += c.tookMs;
@@ -2087,6 +2150,7 @@ final class VoiceEngine implements PcmSink {
     private void beginTurn(boolean manual, float gain) {
         long now = SystemClock.elapsedRealtime();
         verifyDueAt = -1;
+        if (spotter != null) spotter.endWakeAliases();
         turnManual = manual;
         turnIntents = null;
         if (!manual) {
@@ -3147,6 +3211,7 @@ final class VoiceEngine implements PcmSink {
         closeSessionQuietly();
         refractoryUntil = now + REFRACTORY_MS;
         if (wake != null) wake.reset();
+        restartWakeAliases();
         if (now < promptEndsAt || !promptQueue.isEmpty()) unduckWhenQuiet = true;
         else unduck();
         if ((wake == null && wantsCapture) || paused) {
@@ -4039,6 +4104,7 @@ final class VoiceEngine implements PcmSink {
         verifyDueAt = -1;
         refractoryUntil = now + REFRACTORY_MS;
         if (wake != null) wake.reset();
+        restartWakeAliases();
         boolean spoke = clipKey != null && speak(clipKey);
         if (!spoke && cue >= 0) mutedUntil = Math.max(mutedUntil, now + briefCue(cue) + 120);
         if (textRes != 0) {
@@ -4548,6 +4614,7 @@ final class VoiceEngine implements PcmSink {
         if (wake != null) wake.reset();
         refractoryUntil = now + REFRACTORY_MS;
         ring.skipToLatest();
+        restartWakeAliases();
         unduck();
         if (paused) {
             wantsCapture = false;

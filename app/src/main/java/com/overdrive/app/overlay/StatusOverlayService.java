@@ -298,6 +298,14 @@ public class StatusOverlayService extends Service {
         handler.post(micRepaint);
     };
     private boolean replayReceiverRegistered = false;
+    private boolean voicePttReceiverRegistered = false;
+    private final android.content.BroadcastReceiver voicePttReceiver =
+            new android.content.BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (intent == null || !com.overdrive.rails.bar.BarContract.ACTION_VOICE_PTT.equals(intent.getAction())) return;
+            handler.post(() -> com.overdrive.app.voice.VoiceAssistantRuntime.pushToTalk());
+        }
+    };
     private final android.content.BroadcastReceiver replayStateReceiver =
             new android.content.BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
@@ -598,6 +606,8 @@ public class StatusOverlayService extends Service {
         registerBsCloseReceiver();
         // Arm the instant-replay state receiver once (idempotent across restarts).
         registerReplayStateReceiver();
+        // Arm the launcher top bar's push-to-talk trigger once (idempotent across restarts).
+        registerVoicePttReceiver();
         // lv2-fixcore: step aside while OverDrive's home is in front (idempotent across restarts).
         registerHomeFrontReceiver();
         // A hidden Service Mode visit's start and end reach the pill at once (idempotent across restarts).
@@ -894,6 +904,23 @@ public class StatusOverlayService extends Service {
             replayReceiverRegistered = true;
         } catch (Throwable t) {
             Log.w(TAG, "replayState receiver register failed: " + t.getMessage());
+        }
+    }
+
+    /** Receives the launcher's top-bar assistant button; the sender is the OverDrive launcher. */
+    private void registerVoicePttReceiver() {
+        if (voicePttReceiverRegistered) return;
+        try {
+            android.content.IntentFilter f = new android.content.IntentFilter(
+                    com.overdrive.rails.bar.BarContract.ACTION_VOICE_PTT);
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(voicePttReceiver, f, Context.RECEIVER_EXPORTED);
+            } else {
+                registerReceiver(voicePttReceiver, f);
+            }
+            voicePttReceiverRegistered = true;
+        } catch (Throwable t) {
+            Log.w(TAG, "voicePtt receiver register failed: " + t.getMessage());
         }
     }
 
@@ -1197,6 +1224,10 @@ public class StatusOverlayService extends Service {
         if (replayReceiverRegistered) {
             try { unregisterReceiver(replayStateReceiver); } catch (Throwable ignored) {}
             replayReceiverRegistered = false;
+        }
+        if (voicePttReceiverRegistered) {
+            try { unregisterReceiver(voicePttReceiver); } catch (Throwable ignored) {}
+            voicePttReceiverRegistered = false;
         }
         if (homeListening) { // lv2-fixcore
             HomeFront.removeListener(homeFrontListener);
