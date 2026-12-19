@@ -698,7 +698,7 @@ class CustomiseOverlay(
 
     private fun buildStrip() {
         header("Faixa superior", "Escolha o que aparece na faixa de cima da Home. O relógio e a data sempre ficam.")
-        body.addView(SwitchRow(context, "Mostrar faixa superior", "Bateria, conexões, marcha, saudação, temperatura e qualidade do ar", bar.topBar, look) { on ->
+        body.addView(SwitchRow(context, "Mostrar faixa superior", "Bateria, conexões, marcha, localização, temperatura e qualidade do ar. Ligada, a nossa faixa também substitui a barra de status do BYD em todos os apps", bar.topBar, look) { on ->
             prefs.setTopBar(on)
             bar = prefs.loadBar()
             onChanged()

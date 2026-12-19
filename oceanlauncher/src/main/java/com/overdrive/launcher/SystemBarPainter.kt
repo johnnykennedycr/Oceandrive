@@ -11,9 +11,13 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import com.overdrive.rails.VehicleSnapshot
+import com.overdrive.rails.bar.HomeStatus
+import org.json.JSONObject
+import java.util.Calendar
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 class BarHit(
     val rect: RectF,
@@ -35,6 +39,11 @@ interface BarActions {
 interface SheetActions {
     fun close()
     fun command(cmd: com.overdrive.rails.VehicleCommand)
+}
+
+interface TopActions {
+    fun openPage(page: String)
+    fun openEditor()
 }
 
 /** Canvas renderer for the bottom bar drawn into core's system surface. */
@@ -196,16 +205,16 @@ object SystemBarPainter {
             val draw: (Canvas, RectF, Boolean) -> Unit
         )
         val climateItems = ArrayList<CItem>()
-        val tempValPaint = paint(if (largeKey) 17f else 15f, look.text, true, dim, Paint.Align.CENTER)
-        val chevPaint = paint(18f, look.textMuted, false, dim, Paint.Align.CENTER)
-        val chevW = max(d * 20f, chevPaint.measureText("\u2039") + d * 10f)
-        val valPad = d * 4f
+        val tempValPaint = paint(if (largeKey) 20f else 18f, look.text, true, dim, Paint.Align.CENTER)
+        val chevPaint = paint(if (largeKey) 22f else 20f, look.textMuted, false, dim, Paint.Align.CENTER)
+        val chevW = max(d * 24f, chevPaint.measureText("\u2039") + d * 12f)
+        val valPad = d * 5f
 
         fun tempDeci(v: Float): String = if (v.isNaN()) "--\u00B0" else String.format(Locale.US, "%.1f\u00B0", v)
 
         fun addTempItem(isDriver: Boolean) {
             val value = tempDeci(if (isDriver) snap?.driverTempC ?: Float.NaN else snap?.passengerTempC ?: Float.NaN)
-            val valueW = max(d * 44f, tempValPaint.measureText(value) + valPad)
+            val valueW = max(d * 50f, tempValPaint.measureText(value) + valPad)
             val width = chevW * 2f + valueW
             val down = if (isDriver) "temp_driver_down" else "temp_pass_down"
             val up = if (isDriver) "temp_driver_up" else "temp_pass_up"
@@ -229,10 +238,10 @@ object SystemBarPainter {
                 snap == null || snap.fanLevel == VehicleSnapshot.UNKNOWN -> "--"
                 else -> snap.fanLevel.toString()
             }
-            val iconSize = if (largeKey) d * 20f else d * 18f
+            val iconSize = if (largeKey) d * 24f else d * 22f
             val iconGap = d * 4f
             val numW = tempValPaint.measureText(fanText)
-            val valueW = max(d * 44f, iconSize + iconGap + numW + valPad)
+            val valueW = max(d * 50f, iconSize + iconGap + numW + valPad)
             val width = chevW * 2f + valueW
             val color = if (fanOn) look.accent else look.text
             climateItems.add(CItem(width, "climate:fan_up") { cv, rect, pressed ->
@@ -246,7 +255,7 @@ object SystemBarPainter {
                 val top = cy - iconSize / 2f
                 val icon = context.getDrawable(R.drawable.ic_fan)
                 if (icon != null) drawDrawable(cv, icon, RectF(startX, top, startX + iconSize, top + iconSize), color)
-                val p = paint(if (largeKey) 17f else 15f, color, true, dim, Paint.Align.LEFT)
+                val p = paint(if (largeKey) 20f else 18f, color, true, dim, Paint.Align.LEFT)
                 cv.drawText(fanText, startX + iconSize + iconGap, centeredBaseline(p, cy), p)
                 hits.add(BarHit(RectF(lc), "climate:fan_down", { actions.climate("fan_down") }))
                 hits.add(BarHit(RectF(rc), "climate:fan_up", { actions.climate("fan_up") }))
@@ -399,5 +408,260 @@ object SystemBarPainter {
             item.draw(c, rect, pressedKey == item.key)
             cx += item.width + climGap
         }
+    }
+
+    /**
+     * Top band over BYD's status bar on every app: opaque themed strip with gear/trip chips, the main
+     * app's status chips, place, outside temperature, battery/range and the clock. Items that do
+     * not fit are dropped in priority order; the remaining chips are tappable and a downward
+     * swipe is handled by the controller (pull-down).
+     */
+    fun drawTop(
+        c: Canvas,
+        w: Int,
+        h: Int,
+        dpi: Int,
+        fontScale: Float,
+        context: Context,
+        look: ResolvedLook,
+        cfg: BarConfig,
+        snap: VehicleSnapshot?,
+        summary: JSONObject?,
+        rightHandDrive: Boolean,
+        homeStatus: HomeStatus,
+        clock24: Boolean,
+        miles: Boolean,
+        pressedKey: String?,
+        hits: MutableList<BarHit>,
+        actions: TopActions
+    ) {
+        if (w <= 0 || h <= 0) return
+        val dim = Dim(dpi, fontScale)
+        val d = dim.d
+        val wf = w.toFloat()
+        val hf = h.toFloat()
+        val bg = LinearGradient(0f, 0f, 0f, hf, look.bgTop, look.bgBottom, Shader.TileMode.CLAMP)
+        c.drawRect(0f, 0f, wf, hf, Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; shader = bg })
+        val hair = max(1f, d * 0.7f)
+        c.drawRect(0f, hf - hair, wf, hf, fill(LookResolver.withAlpha(look.text, 0.10f)))
+
+        val hdp = hf / d
+        val s = (hdp / 27f).coerceIn(0.76f, 1.10f)
+        val padX = d * 10f
+        val gap = d * 5f
+        val cy = hf / 2f
+        val chipH = (hf * 0.68f).coerceAtLeast(d * 16f).coerceAtMost(hf - d * 4f)
+        val chipR = chipH / 2f
+        val chipPad = d * 7f
+        val innerW = (wf - padX * 2f).coerceAtLeast(0f)
+
+        data class Item(
+            val text: String,
+            val color: Int,
+            val bold: Boolean,
+            val size: Float,
+            val bg: Int?,
+            val key: String,
+            val priority: Int,
+            val action: (() -> Unit)?
+        )
+
+        val itemsLeft = ArrayList<Item>()
+        val itemsRight = ArrayList<Item>()
+
+        val gear = when {
+            snap != null && snap.gear != VehicleSnapshot.UNKNOWN -> when (snap.gear) {
+                VehicleSnapshot.GEAR_P -> "P"; VehicleSnapshot.GEAR_R -> "R"; VehicleSnapshot.GEAR_N -> "N"
+                VehicleSnapshot.GEAR_D -> "D"; VehicleSnapshot.GEAR_S -> "S"; VehicleSnapshot.GEAR_M -> "M"
+                else -> "--"
+            }
+            else -> summary?.optJSONObject("state")?.optString("gear")?.takeIf { it.isNotEmpty() } ?: "--"
+        }
+        val gearColor = when (gear) {
+            "D" -> look.accent
+            "R" -> look.warn
+            else -> look.text
+        }
+        itemsLeft.add(Item(gear, gearColor, true, 12.5f * s, LookResolver.chipFill(look, 0.45f),
+            "top:gear", 5) { actions.openPage("vehicle") })
+
+        if (homeStatus.size() > 0) {
+            for (i in 0 until homeStatus.size()) {
+                val kind = homeStatus.kind(i)
+                val tone = homeStatus.tone(i)
+                val color = when (tone) {
+                    HomeStatus.TONE_LIVE -> 0xFF45D483.toInt()
+                    HomeStatus.TONE_ARMED -> 0xFFF5B84A.toInt()
+                    HomeStatus.TONE_FAULT -> look.danger
+                    HomeStatus.TONE_SAVED -> 0xFF58B9FF.toInt()
+                    else -> look.textMuted
+                }
+                val target = homeStatus.target(i) ?: when (kind) {
+                    HomeStatus.KIND_REC, HomeStatus.KIND_CLIP -> "recordings"
+                    HomeStatus.KIND_MIC -> "remote_communication"
+                    HomeStatus.KIND_TRIP -> "trips"
+                    else -> "dashboard"
+                }
+                itemsLeft.add(Item("\u25CF ${homeStatus.label(i)}", color, true, 11.5f * s,
+                    LookResolver.chipFill(look, 0.35f), "top:chip$i", 3) { actions.openPage(target) })
+            }
+        }
+
+        val place = (summary?.optJSONObject("env")?.optString("place")?.takeIf { it.isNotBlank() })
+        if (place != null) {
+            val shortPlace = if (place.length > 26) place.take(25) + "\u2026" else place
+            itemsLeft.add(Item(shortPlace, look.textMuted, false, 11.5f * s, null,
+                "top:place", 1) { actions.openPage("vehicle") })
+        }
+
+        val soc = snap?.socPct?.takeIf { !it.isNaN() }?.roundToInt()
+            ?: summary?.optJSONObject("range")?.optDouble("socPct", Double.NaN)?.takeIf { it.isFinite() }?.roundToInt()
+        val rangeKm = snap?.rangeKm?.takeIf { it != VehicleSnapshot.UNKNOWN && it > 0 }
+            ?: summary?.optJSONObject("range")?.optDouble("totalKm", Double.NaN)?.takeIf { it.isFinite() && it > 0 }?.roundToInt()
+        val charging = snap?.chargeState == VehicleSnapshot.CHARGE_CHARGING ||
+            summary?.optJSONObject("charging")?.optBoolean("active") == true
+        if (soc != null || rangeKm != null) {
+            val sb = StringBuilder()
+            if (charging) sb.append("\u26A1 ")
+            if (soc != null) sb.append(soc).append('%') else sb.append("--%")
+            if (rangeKm != null) {
+                val dist = if (miles) (rangeKm * 0.621371f).roundToInt() else rangeKm
+                sb.append(" \u00B7 ").append(dist).append(if (miles) " mi" else " km")
+            }
+            itemsRight.add(Item(sb.toString(), look.text, true, 12.0f * s,
+                LookResolver.chipFill(look, 0.40f), "top:battery", 4) { actions.openPage("dashboard") })
+        }
+
+        val outside = snap?.outsideTempC?.takeIf { !it.isNaN() }
+            ?: summary?.optJSONObject("env")?.optDouble("tempC", Double.NaN)?.takeIf { it.isFinite() }?.toFloat()
+        if (outside != null) {
+            itemsRight.add(Item(String.format(Locale.US, "%.0f\u00B0", outside), look.textMuted, false,
+                11.5f * s, null, "top:temp", 2) { actions.openPage("weather") })
+        }
+
+        val conn = topConnectionSummary(context)
+        if (conn.isNotEmpty()) {
+            itemsRight.add(Item(conn, look.textMuted, false, 11.0f * s, null,
+                "top:conn", 1) { actions.openPage("dashboard") })
+        }
+
+        val cal = Calendar.getInstance()
+        val is24 = clock24
+        val h12 = if (is24) cal.get(Calendar.HOUR_OF_DAY) else ((cal.get(Calendar.HOUR_OF_DAY) + 11) % 12 + 1)
+        val minute = String.format(Locale.US, "%02d", cal.get(Calendar.MINUTE))
+        val timeText = if (is24) String.format(Locale.US, "%02d:%s", h12, minute)
+        else String.format(Locale.US, "%d:%s", h12, minute)
+        itemsRight.add(Item(timeText, look.text, true, 13.5f * s, null,
+            "top:clock", 5) { actions.openEditor() })
+
+        fun measure(it: Item): Float {
+            val p = paint(it.size, it.color, it.bold, dim)
+            val pad = if (it.bg != null) chipPad * 2f else d * 2f
+            return p.measureText(it.text) + pad
+        }
+
+        fun total(items: List<Item>): Float {
+            var tw = 0f
+            for (i in items.indices) {
+                if (i > 0) tw += gap
+                tw += measure(items[i])
+            }
+            return tw
+        }
+
+        while (total(itemsLeft) + total(itemsRight) > innerW) {
+            var cand: Item? = null
+            var side = 0
+            var idx = -1
+            for (i in itemsLeft.indices) {
+                val it = itemsLeft[i]
+                if (it.priority < 4 && (cand == null || it.priority < cand.priority)) {
+                    cand = it; side = 0; idx = i
+                }
+            }
+            for (i in itemsRight.indices) {
+                val it = itemsRight[i]
+                if (it.priority < 4 && (cand == null || it.priority < cand.priority)) {
+                    cand = it; side = 1; idx = i
+                }
+            }
+            if (cand == null) {
+                // Last resort: drop extra status chips (keeping the first two) and the gear.
+                for (i in itemsLeft.indices.reversed()) {
+                    if (itemsLeft[i].key.startsWith("top:chip") && itemsLeft.count { it.key.startsWith("top:chip") } > 1) {
+                        itemsLeft.removeAt(i)
+                        cand = itemsLeft.firstOrNull() // non-null marker only
+                        break
+                    }
+                }
+                if (cand == null) break
+            } else {
+                if (side == 0) itemsLeft.removeAt(idx) else itemsRight.removeAt(idx)
+            }
+        }
+
+        itemsRight.reverse()
+        val textPaint = paint(12f * s, look.text, true, dim)
+        val baseY = centeredBaseline(textPaint, cy)
+
+        var x = padX
+        val rightTotal = total(itemsRight)
+        val leftLimit = wf - padX - rightTotal - (if (itemsRight.isNotEmpty()) gap else 0f)
+        for (it in itemsLeft) {
+            val iw = measure(it)
+            if (x + iw > leftLimit) break
+            val rect = RectF(x, cy - chipH / 2f, x + iw, cy + chipH / 2f)
+            if (it.bg != null) {
+                val bgPaint = fill(if (pressedKey == it.key) LookResolver.withAlpha(look.accent, 0.25f) else it.bg)
+                c.drawRoundRect(rect, chipR, chipR, bgPaint)
+            }
+            textPaint.color = it.color
+            textPaint.textSize = it.size * dim.sp
+            textPaint.typeface = Typeface.create("sans-serif", if (it.bold) Typeface.BOLD else Typeface.NORMAL)
+            val tx = if (it.bg != null) x + chipPad else x + d * 2f
+            c.drawText(it.text, tx, centeredBaseline(textPaint, cy), textPaint)
+            if (it.action != null) {
+                hits.add(BarHit(RectF(x, 0f, x + iw, hf), it.key, it.action, null))
+            }
+            x += iw + gap
+        }
+
+        var rx = wf - padX
+        for (it in itemsRight) {
+            val iw = measure(it)
+            val left = rx - iw
+            if (left < padX) break
+            val rect = RectF(left, cy - chipH / 2f, rx, cy + chipH / 2f)
+            if (it.bg != null) {
+                val bgPaint = fill(if (pressedKey == it.key) LookResolver.withAlpha(look.accent, 0.25f) else it.bg)
+                c.drawRoundRect(rect, chipR, chipR, bgPaint)
+            }
+            textPaint.color = it.color
+            textPaint.textSize = it.size * dim.sp
+            textPaint.typeface = Typeface.create("sans-serif", if (it.bold) Typeface.BOLD else Typeface.NORMAL)
+            val tx = if (it.bg != null) left + chipPad else left + d * 2f
+            c.drawText(it.text, tx, centeredBaseline(textPaint, cy), textPaint)
+            if (it.action != null) {
+                hits.add(BarHit(RectF(left, 0f, rx, hf), it.key, it.action, null))
+            }
+            rx -= iw + gap
+        }
+    }
+
+    private fun topConnectionSummary(context: Context): String {
+        val parts = ArrayList<String>()
+        try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+            val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
+            if (caps != null) {
+                if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)) parts.add("4G")
+                if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)) parts.add("Wi-Fi")
+            }
+        } catch (_: Throwable) {}
+        try {
+            val bt = android.bluetooth.BluetoothAdapter.getDefaultAdapter()
+            if (bt != null && bt.isEnabled) parts.add("BT")
+        } catch (_: Throwable) {}
+        return parts.joinToString(" ")
     }
 }

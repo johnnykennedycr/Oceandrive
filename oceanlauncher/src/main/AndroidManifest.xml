@@ -16,6 +16,10 @@
         <package android:name="com.google.android.apps.maps" />
         <package android:name="com.byd.carplay.ui" />
         <package android:name="com.byd.androidauto" />
+        <package android:name="com.google.android.projection.sink" />
+        <package android:name="com.google.android.projection.gearhead" />
+        <package android:name="com.ts.androidauto.app" />
+        <package android:name="com.ts.carplay.app" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />

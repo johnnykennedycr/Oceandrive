@@ -92,6 +92,11 @@ public final class WidgetsHost extends IRailsWidgets.Stub {
             instance = h;
             RailsExtensions.register(WidgetsContract.EXTENSION, h);
             logger.info("Widgets extension up");
+            // OceanLauncher's own media listener (and the official launcher's) must be allowed even
+            // when no launcher attaches to the widgets extension.
+            Thread grant = new Thread(ListenerGrant::ensure, "LauncherMediaGrant");
+            grant.setDaemon(true);
+            grant.start();
         } catch (Throwable t) {
             logger.warn("Widgets extension unavailable: " + t);
         }
@@ -881,23 +886,31 @@ public final class WidgetsHost extends IRailsWidgets.Stub {
      * when and what, so a later repair or removal knows core did it.
      */
     static final class ListenerGrant {
-        private static final String COMPONENT = "com.overdrive.launcher/com.overdrive.launcher.widgets.media.MediaListener";
+        private static final String[] COMPONENTS = {
+                "com.overdrive.launcher/com.overdrive.launcher.MediaNowService",
+                "com.overdrive.launcher/com.overdrive.launcher.widgets.media.MediaListener"
+        };
         private static boolean done;
 
         static synchronized void ensure() {
             if (done) return;
             try {
                 String enabled = shell("settings get secure enabled_notification_listeners");
-                if (enabled != null && enabled.contains(COMPONENT)) {
+                // The old official launcher's component can stay listed under the same package
+                // after an upgrade; our own listener still has to be granted explicitly.
+                if (enabled != null && enabled.contains(COMPONENTS[0])) {
                     done = true;
                     return;
                 }
                 String installed = shell("pm path com.overdrive.launcher");
                 if (installed == null || !installed.contains("package:")) return;
-                shell("cmd notification allow_listener " + COMPONENT);
+                for (String component : COMPONENTS) {
+                    if (enabled != null && enabled.contains(component)) continue;
+                    shell("cmd notification allow_listener " + component);
+                }
                 String after = shell("settings get secure enabled_notification_listeners");
-                boolean ok = after != null && after.contains(COMPONENT);
-                journal(ok);
+                boolean ok = after != null && after.contains(COMPONENTS[0]);
+                journal(ok, after);
                 done = ok;
                 logger.info("Launcher media listener " + (ok ? "allowed" : "could not be allowed"));
             } catch (Throwable t) {
@@ -909,12 +922,13 @@ public final class WidgetsHost extends IRailsWidgets.Stub {
             return com.overdrive.app.server.VehicleControlApiHandler.runShellCapture(cmd, 5_000L, 16_384);
         }
 
-        private static void journal(boolean ok) {
+        private static void journal(boolean ok, String enabled) {
             try {
                 File f = new File(com.overdrive.app.util.ScratchRoot.path("launcher_grants.json"));
                 JSONObject j = f.isFile() ? new JSONObject(new String(java.nio.file.Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8)) : new JSONObject();
                 JSONObject e = new JSONObject();
-                e.put("component", COMPONENT);
+                e.put("component", COMPONENTS[0] + "," + COMPONENTS[1]);
+                e.put("enabled", enabled == null ? "" : enabled);
                 e.put("atMs", System.currentTimeMillis());
                 e.put("ok", ok);
                 j.put("notificationListener", e);

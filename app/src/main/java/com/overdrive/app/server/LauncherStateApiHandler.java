@@ -1,10 +1,19 @@
 package com.overdrive.app.server;
 
+import android.graphics.Bitmap;
+import android.media.MediaMetadata;
+import android.media.session.MediaController;
+import android.media.session.PlaybackState;
+import android.os.SystemClock;
+import android.util.Base64;
+
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.util.List;
 
 /**
  * Loopback helpers for OceanLauncher (own-app callers only, checked by AuthMiddleware): reports
@@ -29,6 +38,15 @@ public final class LauncherStateApiHandler {
             JSONObject r = new JSONObject();
             r.put("success", true);
             r.put("projection", detectProjection());
+            HttpResponse.sendJson(out, r.toString());
+            return true;
+        }
+        if (pathOnly.equals("/api/launcher/media") && method.equals("GET")) {
+            JSONObject r = new JSONObject();
+            r.put("success", true);
+            JSONObject m = buildMedia();
+            r.put("active", m != null);
+            r.put("media", m != null ? m : JSONObject.NULL);
             HttpResponse.sendJson(out, r.toString());
             return true;
         }
@@ -113,6 +131,15 @@ public final class LauncherStateApiHandler {
         boolean aa = matchesTask(out, ANDROID_AUTO);
         if (cp) return "carplay";
         if (aa) return "androidauto";
+        // Some receivers draw a window without an activity line in the task dump; check the
+        // window dump too before reporting none.
+        String wins = run("dumpsys window windows 2>/dev/null | grep -E "
+                + "'com\\.byd\\.carplay\\.ui|com\\.byd\\.androidauto|com\\.google\\.android\\.projection\\.sink"
+                + "|com\\.ts\\.carplay\\.app|com\\.ts\\.androidauto\\.app' | head -n 120");
+        if (wins != null && !wins.isEmpty()) {
+            for (String pkg : CARPLAY) if (wins.contains(pkg)) return "carplay";
+            for (String pkg : ANDROID_AUTO) if (wins.contains(pkg)) return "androidauto";
+        }
         return "none";
     }
 
@@ -127,6 +154,176 @@ public final class LauncherStateApiHandler {
             }
         }
         return false;
+    }
+
+    private static volatile String lastMediaArtKey = "";
+    private static volatile String lastMediaArtB64 = "";
+
+    /**
+     * The currently active media session (playing first, then a paused one with metadata), as the
+     * launcher's Music card expects it. Runs in the daemon (shell UID has MEDIA_CONTENT_CONTROL), so
+     * it sees every session on the head unit, including ones the launcher's notification listener
+     * does not receive.
+     */
+    private static JSONObject buildMedia() {
+        try {
+            MediaSessionControl.Read read = MediaSessionControl.read(false);
+            List<MediaController> controllers = read.controllers;
+            if (controllers == null || controllers.isEmpty()) return null;
+            long now = SystemClock.uptimeMillis();
+            long nowElapsed = SystemClock.elapsedRealtime();
+            MediaController best = null;
+            MediaMetadata bestMd = null;
+            PlaybackState bestPs = null;
+            double bestScore = -1.0;
+            for (int i = 0; i < controllers.size(); i++) {
+                MediaController c = controllers.get(i);
+                if (c == null) continue;
+                MediaMetadata md = null;
+                PlaybackState ps = null;
+                try { md = c.getMetadata(); } catch (Throwable ignored) {}
+                try { ps = c.getPlaybackState(); } catch (Throwable ignored) {}
+                String title = mediaText(md, MediaMetadata.METADATA_KEY_TITLE);
+                if (title == null) title = mediaText(md, MediaMetadata.METADATA_KEY_DISPLAY_TITLE);
+                boolean hasTitle = title != null;
+                boolean playing = isPlaying(ps);
+                double score = (playing ? 100.0 : 0.0) + (hasTitle ? 20.0 : 0.0) - i * 0.1;
+                if (ps != null && ps.getState() == PlaybackState.STATE_PLAYING) score += 20.0;
+                if (score > bestScore) {
+                    bestScore = score;
+                    best = c;
+                    bestMd = md;
+                    bestPs = ps;
+                }
+            }
+            if (best == null || bestMd == null && !isPlaying(bestPs)) return null;
+            String title = mediaText(bestMd, MediaMetadata.METADATA_KEY_TITLE);
+            if (title == null) title = mediaText(bestMd, MediaMetadata.METADATA_KEY_DISPLAY_TITLE);
+            boolean playing = isPlaying(bestPs);
+            if (title == null && !playing) return null;
+            String artist = mediaText(bestMd, MediaMetadata.METADATA_KEY_ARTIST);
+            if (artist == null) artist = mediaText(bestMd, MediaMetadata.METADATA_KEY_ALBUM_ARTIST);
+            if (artist == null) artist = mediaText(bestMd, MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE);
+            String album = mediaText(bestMd, MediaMetadata.METADATA_KEY_ALBUM);
+            String mediaId = mediaText(bestMd, MediaMetadata.METADATA_KEY_MEDIA_ID);
+            long duration = -1L;
+            if (bestMd != null && bestMd.containsKey(MediaMetadata.METADATA_KEY_DURATION)) {
+                duration = bestMd.getLong(MediaMetadata.METADATA_KEY_DURATION);
+            }
+            String pkg = null;
+            try { pkg = best.getPackageName(); } catch (Throwable ignored) {}
+            String appName = null;
+            if (pkg != null) {
+                try {
+                    android.content.Context ctx = com.overdrive.app.daemon.CameraDaemon.getAppContext();
+                    if (ctx != null) {
+                        android.content.pm.PackageManager pm = ctx.getPackageManager();
+                        android.content.pm.ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
+                        appName = pm.getApplicationLabel(ai).toString();
+                    }
+                } catch (Throwable ignored) {}
+            }
+            long pos = bestPs != null ? bestPs.getPosition() : -1L;
+            float speed = bestPs != null && bestPs.getPlaybackSpeed() > 0f ? bestPs.getPlaybackSpeed() : 1f;
+            if (bestPs != null && bestPs.getState() == PlaybackState.STATE_PLAYING
+                    && bestPs.getLastPositionUpdateTime() > 0L) {
+                long dt = Math.max(0L, nowElapsed - bestPs.getLastPositionUpdateTime());
+                pos += (long) (dt * speed);
+                if (duration > 0 && pos > duration) pos = duration;
+            }
+            long actions = bestPs != null ? bestPs.getActions() : 0L;
+            boolean canNext = actions == 0L || (actions & PlaybackState.ACTION_SKIP_TO_NEXT) != 0L;
+            boolean canPrev = actions == 0L || (actions & PlaybackState.ACTION_SKIP_TO_PREVIOUS) != 0L;
+            boolean bt = pkg != null && (pkg.contains("bluetooth")
+                    || (appName != null && appName.toLowerCase(java.util.Locale.ROOT).contains("bluetooth")));
+            String artB64 = encodeArt(bestMd, pkg, mediaId, title, album);
+            JSONObject o = new JSONObject();
+            o.put("title", title != null ? title : JSONObject.NULL);
+            o.put("artist", artist != null ? artist : JSONObject.NULL);
+            o.put("album", album != null ? album : JSONObject.NULL);
+            o.put("package", pkg != null ? pkg : JSONObject.NULL);
+            o.put("mediaId", mediaId != null ? mediaId : JSONObject.NULL);
+            o.put("appName", appName != null ? appName : JSONObject.NULL);
+            o.put("playing", playing);
+            o.put("canNext", canNext);
+            o.put("canPrev", canPrev);
+            o.put("durationMs", duration);
+            o.put("positionMs", pos);
+            o.put("positionAtMs", now);
+            o.put("speed", speed);
+            o.put("isBluetooth", bt);
+            o.put("artBase64", artB64 != null && !artB64.isEmpty() ? artB64 : JSONObject.NULL);
+            return o;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static String mediaText(MediaMetadata md, String key) {
+        if (md == null) return null;
+        String v = null;
+        try { v = md.getString(key); } catch (Throwable ignored) {}
+        if (v == null) return null;
+        v = v.trim();
+        return v.isEmpty() ? null : v;
+    }
+
+    private static boolean isPlaying(PlaybackState ps) {
+        if (ps == null) return false;
+        switch (ps.getState()) {
+            case PlaybackState.STATE_PLAYING:
+            case PlaybackState.STATE_BUFFERING:
+            case PlaybackState.STATE_CONNECTING:
+            case PlaybackState.STATE_FAST_FORWARDING:
+            case PlaybackState.STATE_REWINDING:
+            case PlaybackState.STATE_SKIPPING_TO_NEXT:
+            case PlaybackState.STATE_SKIPPING_TO_PREVIOUS:
+            case PlaybackState.STATE_SKIPPING_TO_QUEUE_ITEM:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static String encodeArt(MediaMetadata md, String pkg, String mediaId, String title, String album) {
+        String key = (pkg == null ? "" : pkg) + "|" + (mediaId == null ? "" : mediaId)
+                + "|" + (title == null ? "" : title) + "|" + (album == null ? "" : album);
+        if (key.equals(lastMediaArtKey)) return lastMediaArtB64;
+        Bitmap art = null;
+        if (md != null) {
+            try { art = md.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART); } catch (Throwable ignored) {}
+            if (art == null) {
+                try { art = md.getBitmap(MediaMetadata.METADATA_KEY_ART); } catch (Throwable ignored) {}
+            }
+            if (art == null) {
+                try { art = md.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON); } catch (Throwable ignored) {}
+            }
+        }
+        String out = "";
+        if (art != null) {
+            try {
+                int max = 256;
+                int w = art.getWidth();
+                int h = art.getHeight();
+                Bitmap scaled = art;
+                if (w > max || h > max) {
+                    float scale = Math.min(max / (float) w, max / (float) h);
+                    scaled = Bitmap.createScaledBitmap(art, Math.max(1, Math.round(w * scale)),
+                            Math.max(1, Math.round(h * scale)), true);
+                }
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                scaled.compress(Bitmap.CompressFormat.JPEG, 82, bos);
+                byte[] bytes = bos.toByteArray();
+                if (bytes.length > 0 && bytes.length <= 300_000) {
+                    out = Base64.encodeToString(bytes, Base64.NO_WRAP);
+                }
+                if (scaled != art) scaled.recycle();
+            } catch (Throwable ignored) {
+            }
+        }
+        lastMediaArtKey = key;
+        lastMediaArtB64 = out;
+        return out;
     }
 
     private static String run(String cmd) {

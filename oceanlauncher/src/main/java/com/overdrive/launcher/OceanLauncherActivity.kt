@@ -11,6 +11,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.BitmapDrawable
@@ -29,6 +30,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.telephony.TelephonyManager
 import android.text.InputType
+import android.util.Base64
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -116,6 +118,8 @@ class OceanLauncherActivity : Activity(), BarHost {
     private var topStripSig = ""
     private var paneAppPkg: String? = null
     private var projectionMode = "none"
+    private var lastCoreArtB64 = ""
+    private var lastCoreArt: Bitmap? = null
     private var steerNorm = 0f
     private var locationLabel = "--"
     private var gpsLat = Double.NaN
@@ -227,6 +231,12 @@ class OceanLauncherActivity : Activity(), BarHost {
                 renderTopStrip()
             }
         }
+        (application as OceanLauncherApp).systemBar.onTopBandChanged = {
+            if (::root.isInitialized && look != null) {
+                renderTopStrip()
+                if (::prefs.isInitialized) sendHomeFront(homeInFront, force = true)
+            }
+        }
     }
 
     override fun onStart() {
@@ -308,6 +318,7 @@ class OceanLauncherActivity : Activity(), BarHost {
         if (::host.isInitialized) host.release()
         paneController?.destroy()
         (application as OceanLauncherApp).systemBar.setOverlayStateListener(null)
+        (application as OceanLauncherApp).systemBar.onTopBandChanged = null
         super.onDestroy()
     }
 
@@ -878,12 +889,13 @@ class OceanLauncherActivity : Activity(), BarHost {
     private fun sendHomeFront(front: Boolean, force: Boolean = false) {
         val l = look ?: return
         val overlayUp = (application as OceanLauncherApp).systemBar.overlayBarUp
+        val topBandUp = (application as OceanLauncherApp).systemBar.topBandShows
         val top = if (::topStrip.isInitialized && topStrip.visibility == View.VISIBLE) topStrip.height else 0
         val bottom = if (!overlayUp && ::bar.isInitialized && bar.visibility == View.VISIBLE) {
             bar.height + ((bar.layoutParams as? LinearLayout.LayoutParams)?.bottomMargin ?: 0)
         } else 0
         val cluster = if (cfg.clusterFollowsDayNight) clusterNight() else null
-        val sig = listOf(front, l.night, l.spec, cluster, top, bottom, cfg.clusterFollowsDayNight).joinToString("|")
+        val sig = listOf(front, l.night, l.spec, cluster, top, bottom, cfg.clusterFollowsDayNight, topBandUp).joinToString("|")
         if (!force && sig == lastHomeFrontSig) return
         lastHomeFrontSig = sig
         try {
@@ -894,7 +906,7 @@ class OceanLauncherActivity : Activity(), BarHost {
             i.putExtra(BarContract.EXTRA_HOME_TOP, top)
             i.putExtra(BarContract.EXTRA_HOME_BOTTOM, bottom)
             i.putExtra(BarContract.EXTRA_HOME_SHOWS_STATUS, true)
-            i.putExtra(BarContract.EXTRA_TOP_SHOWS_STATUS, false)
+            i.putExtra(BarContract.EXTRA_TOP_SHOWS_STATUS, topBandUp)
             if (cluster != null) i.putExtra(BarContract.EXTRA_CLUSTER_NIGHT, cluster)
             i.putExtra(BarContract.EXTRA_THEME_LOOK, l.spec.look.wire)
             i.putExtra(BarContract.EXTRA_THEME_ACCENT, l.accent)
@@ -1179,13 +1191,30 @@ class OceanLauncherActivity : Activity(), BarHost {
 
     private fun onPaneState(key: String, state: PaneState?) {
         val bad = state == null || state.phase == PanesContract.PHASE_FAILED ||
-            state.phase == PanesContract.PHASE_REFUSED || state.phase == PanesContract.PHASE_ENDED
+            state.phase == PanesContract.PHASE_REFUSED || state.phase == PanesContract.PHASE_ENDED ||
+            state.phase == PanesContract.PHASE_MOVED || state.phase == PanesContract.PHASE_PROMOTED
+        val message = when {
+            state == null -> "Não foi possível abrir o painel"
+            state.phase == PanesContract.PHASE_MOVED -> "O app está em outro painel"
+            state.phase == PanesContract.PHASE_PROMOTED -> "O app está em tela cheia"
+            else -> when (state.reason) {
+                PanesContract.REASON_PROJECTION_UPRIGHT -> "Gire a tela para paisagem para usar projeção"
+                PanesContract.REASON_PROJECTION_SMALL -> "Painel estreito demais para projeção"
+                PanesContract.REASON_PROJECTION_CLUSTER -> "Projeção em uso no painel de instrumentos"
+                PanesContract.REASON_DISPLAY_DENIED -> "Este app não pode rodar neste painel"
+                PanesContract.REASON_NOT_FOUND -> "App não encontrado neste carro"
+                PanesContract.REASON_TIMEOUT -> "O app demorou para abrir neste painel"
+                PanesContract.REASON_FINISHED, PanesContract.REASON_CRASHED -> "O app fechou no painel"
+                PanesContract.REASON_START_FAILED -> "Não foi possível iniciar este painel"
+                else -> "Não foi possível abrir o painel"
+            }
+        }
         if (key == mapOverlayKey) {
             runOnUiThread {
                 mapOverlayView?.let { view ->
                     view.setPaneActive(!bad)
                     if (bad) {
-                        view.hint.text = "Mapa indisponível neste aparelho"
+                        view.hint.text = message
                         view.hint.visibility = View.VISIBLE
                     }
                 }
@@ -1197,10 +1226,35 @@ class OceanLauncherActivity : Activity(), BarHost {
             runOnUiThread {
                 view.setPaneActive(!bad)
                 if (bad) {
-                    view.hint.text = "Não foi possível abrir o painel"
+                    view.hint.text = message
                     view.hint.visibility = View.VISIBLE
+                } else {
+                    view.hint.visibility = View.GONE
                 }
             }
+        }
+    }
+
+    private fun resolvePanePackage(requested: String?): String? {
+        val req = requested?.trim()?.takeIf { it.isNotEmpty() }
+        return when {
+            req == null -> {
+                val proj = if (barCfg.projectionPanes && projectionMode != "none") {
+                    projectionPackage(projectionMode)
+                } else null
+                proj ?: InstalledApps.defaultPackageFor(this, "waze")
+                    ?: InstalledApps.defaultPackageFor(this, "maps")
+                    ?: PanesContract.APP_OVERDRIVE_MAP
+            }
+            req == PanesContract.APP_OVERDRIVE_MAP || req == "overdrive-map" || req == "overdrive" ->
+                PanesContract.APP_OVERDRIVE_MAP
+            req == "androidauto" -> projectionPackage("androidauto")
+            req == "carplay" -> projectionPackage("carplay")
+            req == "waze" -> InstalledApps.defaultPackageFor(this, "waze")
+            req == "maps" -> InstalledApps.defaultPackageFor(this, "maps") ?: PanesContract.APP_OVERDRIVE_MAP
+            req.startsWith("app:") -> req.removePrefix("app:").takeIf { isPackageInstalled(it) }
+            req.contains('.') -> req.takeIf { isPackageInstalled(it) }
+            else -> InstalledApps.defaultPackageFor(this, req)
         }
     }
 
@@ -1208,30 +1262,26 @@ class OceanLauncherActivity : Activity(), BarHost {
         val ctrl = paneController ?: return
         val l = look ?: return
         val layout = activeLayout()
-        val projPkg = if (barCfg.projectionPanes && projectionMode != "none") projectionPackage(projectionMode) else null
         for ((id, v) in grid.childViews()) {
             if (v !is HomePaneView) continue
             val p = layout.find(id) ?: continue
             val key = paneViewKeys[v] ?: continue
             val slot = paneSlots[key] ?: continue
             val requested = p.config["app"]?.takeIf { it.isNotBlank() }
-            val pkg = when {
-                requested == null -> projPkg
-                    ?: InstalledApps.defaultPackageFor(this, "waze")
-                    ?: InstalledApps.defaultPackageFor(this, "maps")
-                requested == "com.overdrive.app.map" || requested == "maps" -> InstalledApps.defaultPackageFor(this, "maps")
-                requested == "waze" -> InstalledApps.defaultPackageFor(this, "waze")
-                requested.contains('.') -> requested.takeIf { isPackageInstalled(it) }
-                else -> InstalledApps.defaultPackageFor(this, requested)
-            }
+            val pkg = resolvePanePackage(requested)
             if (pkg == null) {
                 ctrl.setSlot(slot, null, l.panel)
                 v.setPaneActive(false)
-                v.hint.text = "Mapa / app em painel"
+                v.hint.text = when (requested) {
+                    "androidauto" -> "Android Auto não encontrado neste carro"
+                    "carplay" -> "CarPlay não encontrado neste carro"
+                    "waze" -> "Waze não está instalado neste carro"
+                    else -> "Mapa / app em painel"
+                }
                 v.hint.visibility = View.VISIBLE
             } else {
                 val app = PaneApp(pkg, null).apply {
-                    if (barCfg.projectionPanes && (projPkg == pkg || com.overdrive.rails.ProjectionApps.isProjection(pkg))) {
+                    if (barCfg.projectionPanes && com.overdrive.rails.ProjectionApps.isProjection(pkg)) {
                         flags = PanesContract.APP_PROJECTION_OK
                     }
                 }
@@ -1248,7 +1298,7 @@ class OceanLauncherActivity : Activity(), BarHost {
         clearIdleFade()
         val l = look ?: return
         val ctrl = paneController ?: return
-        val pkg = InstalledApps.defaultPackageFor(this, "maps") ?: run {
+        val pkg = resolvePanePackage(null) ?: run {
             Toast.makeText(this, "Nenhum app de mapas encontrado", Toast.LENGTH_SHORT).show()
             return
         }
@@ -1262,7 +1312,12 @@ class OceanLauncherActivity : Activity(), BarHost {
         v.setPalette(l)
         v.hint.text = "Mapa"
         v.hint.visibility = View.GONE
-        ctrl.setSlot(slot, PaneApp(pkg, null), l.panel)
+        val app = PaneApp(pkg, null).apply {
+            if (barCfg.projectionPanes && com.overdrive.rails.ProjectionApps.isProjection(pkg)) {
+                flags = PanesContract.APP_PROJECTION_OK
+            }
+        }
+        ctrl.setSlot(slot, app, l.panel)
         v.surface.visibility = View.VISIBLE
         val overlay = FrameLayout(this)
         overlay.addView(v, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
@@ -1582,6 +1637,10 @@ class OceanLauncherActivity : Activity(), BarHost {
 
     private fun changeSelectedApp() {
         val p = selectedPlacement() ?: return
+        if (p.isPane) {
+            choosePaneApp(p)
+            return
+        }
         if (!p.ref.startsWith("app:")) return
         if (apps.isEmpty()) return
         val labels = apps.map { it.label }.toTypedArray()
@@ -1590,6 +1649,28 @@ class OceanLauncherActivity : Activity(), BarHost {
                 val app = apps.getOrNull(which) ?: return@setItems
                 val newP = p.copy(ref = "app:${app.pkg}")
                 commitActiveLayout(activeLayout().replace(newP))
+            }.setNegativeButton("Cancelar", null).show()
+    }
+
+    private fun choosePaneApp(p: Placement) {
+        val labels = ArrayList<String>()
+        val values = ArrayList<String?>()
+        labels.add("Automático (mapa / projeção)"); values.add(null)
+        labels.add("Mapa do OverDrive"); values.add(PanesContract.APP_OVERDRIVE_MAP)
+        labels.add("Waze"); values.add("waze")
+        labels.add("Google Maps"); values.add("com.google.android.apps.maps")
+        labels.add("Android Auto"); values.add("androidauto")
+        labels.add("CarPlay"); values.add("carplay")
+        val seen = HashSet<String>()
+        for (a in apps) {
+            if (a.pkg == packageName || !seen.add(a.pkg)) continue
+            labels.add("App: ${a.label}"); values.add("app:${a.pkg}")
+        }
+        AlertDialog.Builder(this).setTitle("Escolher app para o painel")
+            .setItems(labels.toTypedArray()) { _, which ->
+                val value = values.getOrNull(which)
+                val newConfig = if (value == null) p.config - "app" else p.config + ("app" to value)
+                commitActiveLayout(activeLayout().replace(p.copy(config = newConfig)))
             }.setNegativeButton("Cancelar", null).show()
     }
 
@@ -1874,6 +1955,8 @@ class OceanLauncherActivity : Activity(), BarHost {
         pool.scheduleWithFixedDelay({ pollCustomDocs() }, 1, 30, TimeUnit.SECONDS)
         pool.scheduleWithFixedDelay({ pollCustomValues() }, 2, 5, TimeUnit.SECONDS)
         pool.scheduleWithFixedDelay({ pollProjection() }, 0, 5, TimeUnit.SECONDS)
+        pool.scheduleWithFixedDelay({ pollMedia() }, 1, 3, TimeUnit.SECONDS)
+        pool.scheduleWithFixedDelay({ MediaNowService.requestRefresh(this) }, 5, 15, TimeUnit.SECONDS)
         pool.scheduleWithFixedDelay({ pollVehicleExtras() }, 0, 1, TimeUnit.SECONDS)
         pool.scheduleWithFixedDelay({ pollSharedContent() }, 2, 12, TimeUnit.SECONDS)
         phoneRefreshFuture = pool.scheduleWithFixedDelay({ refreshPhone() }, 20, 20, TimeUnit.SECONDS)
@@ -2037,6 +2120,59 @@ class OceanLauncherActivity : Activity(), BarHost {
                 syncPanes()
             }
         }
+    }
+
+    private fun pollMedia() {
+        val res = httpRequest("GET", "/api/launcher/media")
+        if (res.code !in 200..299) {
+            MediaNowService.applyCore(null)
+            return
+        }
+        val snap = try {
+            val o = JSONObject(res.body)
+            val m = o.optJSONObject("media")
+            if (m == null || !o.optBoolean("active", false)) null
+            else {
+                fun str(k: String): String? =
+                    if (m.isNull(k)) null else m.optString(k, "").trim().takeIf { it.isNotEmpty() }
+                val artB64 = str("artBase64") ?: ""
+                val art: Bitmap? = if (artB64.isEmpty()) {
+                    lastCoreArtB64 = ""
+                    lastCoreArt = null
+                    null
+                } else if (artB64 == lastCoreArtB64) {
+                    lastCoreArt
+                } else {
+                    val bmp = try {
+                        val bytes = Base64.decode(artB64, Base64.DEFAULT)
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    } catch (_: Throwable) { null }
+                    lastCoreArtB64 = artB64
+                    lastCoreArt = bmp
+                    bmp
+                }
+                MediaNowService.MediaSnapshot(
+                    title = str("title"),
+                    artist = str("artist"),
+                    art = art,
+                    playing = m.optBoolean("playing", false),
+                    canNext = m.optBoolean("canNext", true),
+                    canPrev = m.optBoolean("canPrev", true),
+                    album = str("album"),
+                    durationMs = m.optLong("durationMs", -1L),
+                    positionMs = m.optLong("positionMs", -1L),
+                    positionAtMs = m.optLong("positionAtMs", SystemClock.uptimeMillis()),
+                    speed = m.optDouble("speed", 1.0).toFloat().takeIf { it > 0f } ?: 1f,
+                    pkg = str("package"),
+                    mediaId = str("mediaId"),
+                    appName = str("appName"),
+                    isBluetooth = m.optBoolean("isBluetooth", false),
+                    viaCore = true,
+                    fromSession = true
+                )
+            }
+        } catch (_: Throwable) { null }
+        MediaNowService.applyCore(snap)
     }
 
     private fun pollSharedContent() {

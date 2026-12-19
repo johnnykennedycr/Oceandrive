@@ -13,6 +13,7 @@ class OceanLauncherApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        MediaNowService.AppContextHolder.context = applicationContext
         rails = RailsClient(this)
         systemBar = SystemBarController(this, rails)
     }

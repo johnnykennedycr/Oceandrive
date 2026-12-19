@@ -27,6 +27,7 @@ import com.overdrive.rails.bar.BarApps
 import com.overdrive.rails.bar.BarContract
 import com.overdrive.rails.bar.BarSpec
 import com.overdrive.rails.bar.BarState
+import com.overdrive.rails.bar.HomeStatus
 import com.overdrive.rails.bar.IBarCallback
 import com.overdrive.rails.bar.IRailsBar
 import org.json.JSONObject
@@ -34,6 +35,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Calendar
 import java.util.concurrent.Executors
+import kotlin.math.abs
 
 /**
  * Renders and drives the OverDrive system bar (rails extension "bar"): draws the bar into the
@@ -64,12 +66,15 @@ class SystemBarController(
     private var lookVersion = 0
     private var lastBarSig = ""
     private var lastSheetSig = ""
+    private var lastTopSig = ""
+    private var homeStatus: HomeStatus = HomeStatus.NONE
 
     private val io = Executors.newSingleThreadExecutor { r -> Thread(r, "OceanBarIo").apply { isDaemon = true } }
     private val poll = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "OceanBarPoll").apply { isDaemon = true } }
 
     private val barSlot = SurfaceSlot(BarContract.SURFACE_BAR)
     private val sheetSlot = SurfaceSlot(BarContract.SURFACE_SHEET)
+    private val topSlot = SurfaceSlot(BarContract.SURFACE_TOP)
 
     private var bar: IRailsBar? = null
     private var boundBinder: IBinder? = null
@@ -85,15 +90,24 @@ class SystemBarController(
 
     var overlayBarUp: Boolean = false
         private set
+    var topBandShows: Boolean = false
+        private set
+    var onTopBandChanged: ((Boolean) -> Unit)? = null
 
     private val barHits = ArrayList<BarHit>()
     private val sheetHits = ArrayList<BarHit>()
+    private val topHits = ArrayList<BarHit>()
     private var pressedBarKey: String? = null
     private var pressedSheetKey: String? = null
+    private var pressedTopKey: String? = null
     private var pressedBarHit: BarHit? = null
     private var pressedSheetHit: BarHit? = null
+    private var pressedTopHit: BarHit? = null
     private var downX = 0f
     private var downY = 0f
+    private var topDownX = 0f
+    private var topDownY = 0f
+    private var topPullSent = false
     private var longFired = false
     private var longTarget: (() -> Unit)? = null
     private var edgeDown = false
@@ -155,14 +169,45 @@ class SystemBarController(
         runOnMain { handleExtension(binder) }
     }
 
+    private val homeStatusReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context?, intent: Intent?) {
+            if (intent?.action == BarContract.ACTION_HOME_STATUS) {
+                homeStatus = HomeStatus.from(intent)
+                lastTopSig = ""
+                maybeRenderTop()
+            }
+        }
+    }
+
+    private val topTick = object : Runnable {
+        override fun run() {
+            if (topBandShows) maybeRenderTop()
+            main.postDelayed(this, 15_000L)
+        }
+    }
+
     init {
         refreshLook(force = true)
         rails.addSnapshotListener(snapshotListener)
         rails.addExtensionListener(BarContract.EXTENSION, extensionListener)
         registerPackageReceiver()
+        registerHomeStatusReceiver()
         loadApps(force = false)
         poll.scheduleWithFixedDelay({ pollSummary() }, 0L, 4L, java.util.concurrent.TimeUnit.SECONDS)
-        if (barCfg.enabled) acquireLease()
+        if (barCfg.enabled || barCfg.topBar) acquireLease()
+        main.postDelayed(topTick, 15_000L)
+    }
+
+    private fun registerHomeStatusReceiver() {
+        try {
+            val f = IntentFilter(BarContract.ACTION_HOME_STATUS)
+            if (Build.VERSION.SDK_INT >= 33) {
+                context.registerReceiver(homeStatusReceiver, f, "com.overdrive.permission.LAUNCHER_RAILS", null, Context.RECEIVER_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                context.registerReceiver(homeStatusReceiver, f, "com.overdrive.permission.LAUNCHER_RAILS", null)
+            }
+        } catch (_: Throwable) {}
     }
 
     fun setOverlayStateListener(l: ((Boolean) -> Unit)?) {
@@ -224,23 +269,28 @@ class SystemBarController(
     fun onConfigChanged() {
         runOnMain {
             val wasEnabled = barCfg.enabled
+            val wasTop = barCfg.topBar
             lookCfg = prefs.loadLook()
             barCfg = prefs.loadBar()
             refreshLook(force = false)
-            if (barCfg.enabled != wasEnabled) {
-                if (barCfg.enabled) {
+            val wantAttach = barCfg.enabled || barCfg.topBar
+            val wasAttach = wasEnabled || wasTop
+            if (wantAttach != wasAttach) {
+                if (wantAttach) {
                     acquireLease()
                     attachIfPossible()
                 } else {
                     detachAndRelease()
                 }
-            } else if (barCfg.enabled) {
+            } else if (wantAttach) {
                 acquireLease()
                 pushSpecIfNeeded()
                 attachIfPossible()
             }
             appsVersion++
+            lastTopSig = ""
             maybeRenderBar()
+            maybeRenderTop()
             maybeRenderSheet()
         }
     }
@@ -297,9 +347,10 @@ class SystemBarController(
 
     private fun handleSnapshot(s: VehicleSnapshot) {
         snapshot = s
-        if (!barCfg.enabled && !overlayBarUp) return
+        if (!barCfg.enabled && !barCfg.topBar && !overlayBarUp) return
         refreshLook(force = false)
         maybeRenderBar()
+        maybeRenderTop()
         maybeRenderSheet()
     }
 
@@ -313,9 +364,11 @@ class SystemBarController(
             changed = true
         }
         refreshLook(force = false)
-        if (changed) maybeRenderBar()
-        else {
-            maybeRenderBar()
+        maybeRenderBar()
+        maybeRenderTop()
+        if (changed) {
+            // side changed: bar docks and top band both follow rightHandDrive
+        } else {
             maybeRenderSheet()
         }
     }
@@ -366,17 +419,22 @@ class SystemBarController(
             hideAckSent = false
             barHits.clear()
             sheetHits.clear()
+            topHits.clear()
             pressedBarKey = null
             pressedSheetKey = null
+            pressedTopKey = null
             pressedBarHit = null
             pressedSheetHit = null
+            pressedTopHit = null
             releaseSlot(barSlot)
             releaseSlot(sheetSlot)
+            releaseSlot(topSlot)
             updateOverlay(false)
+            updateTopBandShows(false)
         }
         val ir = try { IRailsBar.Stub.asInterface(binder) } catch (_: Throwable) { null }
         bar = ir
-        if (barCfg.enabled) attachIfPossible()
+        if (barCfg.enabled || barCfg.topBar) attachIfPossible()
     }
 
     private fun clearBinding() {
@@ -391,18 +449,23 @@ class SystemBarController(
         hideAckSent = false
         barHits.clear()
         sheetHits.clear()
+        topHits.clear()
         pressedBarKey = null
         pressedSheetKey = null
+        pressedTopKey = null
         pressedBarHit = null
         pressedSheetHit = null
+        pressedTopHit = null
         releaseSlot(barSlot)
         releaseSlot(sheetSlot)
+        releaseSlot(topSlot)
         updateOverlay(false)
+        updateTopBandShows(false)
     }
 
     private fun attachIfPossible() {
         val b = bar ?: return
-        if (!barCfg.enabled || attached || activeCallback != null) return
+        if ((!barCfg.enabled && !barCfg.topBar) || attached || activeCallback != null) return
         val spec = buildSpec()
         val cb = BarCallback()
         attachSeq++
@@ -449,10 +512,13 @@ class SystemBarController(
         hideAckSent = false
         releaseSlot(barSlot)
         releaseSlot(sheetSlot)
+        releaseSlot(topSlot)
         barHits.clear()
         sheetHits.clear()
+        topHits.clear()
         updateOverlay(false)
-        val disabled = buildSpec().apply { enabled = false }
+        updateTopBandShows(false)
+        val disabled = buildSpec().apply { enabled = false; topBar = false }
         io.execute {
             if (b != null && cb != null) {
                 try { b.setSpec(cb, disabled) } catch (_: Throwable) {}
@@ -480,7 +546,7 @@ class SystemBarController(
             edgePx = (28f * density).toInt().coerceAtLeast(16)
             homeShowsNavigation = false
             compactBand = false
-            topBar = false
+            topBar = barCfg.topBar
         }
     }
 
@@ -557,9 +623,12 @@ class SystemBarController(
                 hideAckSent = false
                 releaseSlot(barSlot)
                 releaseSlot(sheetSlot)
+                releaseSlot(topSlot)
                 barHits.clear()
                 sheetHits.clear()
+                topHits.clear()
                 updateOverlay(false)
+                updateTopBandShows(false)
             }
         }
     }
@@ -580,6 +649,12 @@ class SystemBarController(
         if (overlayBarUp == up) return
         overlayBarUp = up
         listener?.invoke(up)
+    }
+
+    private fun updateTopBandShows(shows: Boolean) {
+        if (topBandShows == shows) return
+        topBandShows = shows
+        onTopBandChanged?.invoke(shows)
     }
 
     // ── Surfacing / drawing ─────────────────────────────────────────────────────────────────────────────────────
@@ -606,6 +681,7 @@ class SystemBarController(
         val slot = when (surface) {
             BarContract.SURFACE_BAR -> barSlot
             BarContract.SURFACE_SHEET -> sheetSlot
+            BarContract.SURFACE_TOP -> topSlot
             else -> {
                 try { target.release() } catch (_: Throwable) {}
                 return
@@ -623,6 +699,11 @@ class SystemBarController(
             pressedBarHit = null
             pressedBarKey = null
             renderBar()
+        } else if (slot === topSlot) {
+            pressedTopHit = null
+            pressedTopKey = null
+            lastTopSig = ""
+            renderTop(force = true)
         } else {
             if (barState?.expanded == true) sheetOpen = true
             renderSheet()
@@ -633,6 +714,7 @@ class SystemBarController(
         val slot = when (surface) {
             BarContract.SURFACE_BAR -> barSlot
             BarContract.SURFACE_SHEET -> sheetSlot
+            BarContract.SURFACE_TOP -> topSlot
             else -> return
         }
         if (slot.surface != null && (slot.generation == generation || generation == 0)) {
@@ -648,6 +730,12 @@ class SystemBarController(
             sheetHits.clear()
             pressedSheetHit = null
             pressedSheetKey = null
+        } else if (slot === topSlot) {
+            topHits.clear()
+            pressedTopHit = null
+            pressedTopKey = null
+            lastTopSig = ""
+            updateTopBandShows(false)
         } else {
             barHits.clear()
             pressedBarHit = null
@@ -738,6 +826,98 @@ class SystemBarController(
         }
     }
 
+    private fun maybeRenderTop() {
+        if (topSlot.surface == null) return
+        val sig = topSignature()
+        if (sig == lastTopSig) return
+        renderTop(force = false)
+    }
+
+    private fun topSignature(): String {
+        val st = barState
+        val s = snapshot
+        val env = summary?.optJSONObject("env")
+        val range = summary?.optJSONObject("range")
+        return buildString {
+            append(lookVersion).append('|').append(barCfg.topBar).append('|').append(rightHandDrive)
+            append('|').append(st?.topSupport).append(',').append(st?.topPhase).append(',')
+                .append(st?.topAside).append(',')
+                .append(st?.topLeft).append(',').append(st?.topTop).append(',')
+                .append(st?.topRight).append(',').append(st?.topBottom)
+            append('|').append(homeStatus.toString())
+            append('|').append(s?.socPct).append(',').append(s?.rangeKm).append(',').append(s?.gear).append(',')
+                .append(s?.chargeState).append(',').append(s?.outsideTempC).append(',')
+                .append(s?.climateOn).append(',').append(s?.driverTempC).append(',').append(s?.passengerTempC)
+            append('|').append(env?.optString("place")).append(',').append(env?.optDouble("tempC"))
+            append('|').append(range?.optDouble("socPct")).append(',').append(range?.optDouble("totalKm"))
+            append('|').append(summary?.optJSONObject("charging")?.optBoolean("active"))
+            append('|').append(lookCfg.clock24).append(',').append(lookCfg.distanceUnit)
+            val cal = Calendar.getInstance()
+            append('|').append(cal.get(Calendar.DAY_OF_YEAR)).append(',')
+                .append(cal.get(Calendar.HOUR_OF_DAY)).append(',').append(cal.get(Calendar.MINUTE))
+        }
+    }
+
+    private fun renderTop(force: Boolean) {
+        val slot = topSlot
+        if (slot.surface == null) {
+            updateTopBandShows(false)
+            return
+        }
+        if (!force) {
+            val sig = topSignature()
+            if (sig == lastTopSig) return
+        }
+        lastTopSig = topSignature()
+        val st = barState
+        val show = barCfg.topBar && st != null &&
+            st.topSupport == BarContract.TOP_OK &&
+            st.topPhase == BarContract.PHASE_UP &&
+            st.topAside == BarContract.TOP_ASIDE_NONE
+        val lk = look
+        val cfg = barCfg
+        val is24 = when (lookCfg.clock24) {
+            1 -> true
+            0 -> false
+            else -> android.text.format.DateFormat.is24HourFormat(context)
+        }
+        val miles = lookCfg.distanceUnit == "mi"
+        val ok = lockDraw(slot) { c ->
+            topHits.clear()
+            if (!show) {
+                c.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+            } else {
+                SystemBarPainter.drawTop(
+                    c, slot.width, slot.height, slot.dpi,
+                    context.resources.configuration.fontScale,
+                    context, lk, cfg, snapshot, summary, rightHandDrive,
+                    homeStatus, is24, miles, pressedTopKey, topHits, topActions
+                )
+            }
+        }
+        if (ok) {
+            if (slot.drawnGeneration != slot.generation) {
+                slot.drawnGeneration = slot.generation
+                val b = bar
+                val cb = activeCallback
+                if (b != null && cb != null) {
+                    try { b.drawn(cb, BarContract.SURFACE_TOP, slot.generation) } catch (_: Throwable) {}
+                }
+            }
+            updateTopBandShows(show)
+        } else {
+            updateTopBandShows(false)
+        }
+    }
+
+    private fun openPullDown(x: Int) {
+        val b = bar ?: return
+        val cb = activeCallback ?: return
+        io.execute {
+            try { b.openPullDown(cb, x) } catch (_: Throwable) {}
+        }
+    }
+
     private fun maybeRenderSheet() {
         if (!sheetOpen) return
         val sig = sheetSignature()
@@ -808,6 +988,7 @@ class SystemBarController(
             else main.removeCallbacks(revealHideRunnable)
         }
         renderBar()
+        maybeRenderTop()
         if (sheetOpen && sheetSlot.surface != null) maybeRenderSheet()
     }
 
@@ -854,7 +1035,12 @@ class SystemBarController(
     }
 
     private fun handleTouch(surfaceId: Int, ev: MotionEvent) {
-        if (surfaceId != BarContract.SURFACE_BAR && surfaceId != BarContract.SURFACE_SHEET) return
+        if (surfaceId != BarContract.SURFACE_BAR && surfaceId != BarContract.SURFACE_SHEET &&
+            surfaceId != BarContract.SURFACE_TOP) return
+        if (surfaceId == BarContract.SURFACE_TOP) {
+            handleTopTouch(ev)
+            return
+        }
         val st = barState
         val edge = surfaceId == BarContract.SURFACE_BAR && st?.autoHidden == true && !st.revealed && !sheetOpen
         if (edge) {
@@ -950,6 +1136,54 @@ class SystemBarController(
 
     // ── Actions ─────────────────────────────────────────────────────────────────────────────────────────────────
 
+    private fun handleTopTouch(ev: MotionEvent) {
+        val st = barState ?: return
+        if (!barCfg.topBar || st.topSupport != BarContract.TOP_OK || st.topAside != BarContract.TOP_ASIDE_NONE) return
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                topDownX = ev.x
+                topDownY = ev.y
+                downX = ev.x
+                downY = ev.y
+                topPullSent = false
+                val hit = findHit(topHits, ev.x, ev.y)
+                pressedTopHit = hit
+                pressedTopKey = hit?.key
+                if (hit != null) renderTop(force = true)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val dy = ev.y - topDownY
+                val dx = ev.x - topDownX
+                if (!topPullSent && dy > touchSlop && abs(dy) > abs(dx)) {
+                    topPullSent = true
+                    pressedTopHit = null
+                    pressedTopKey = null
+                    openPullDown(st.topLeft + topDownX.toInt())
+                    renderTop(force = true)
+                }
+            }
+            MotionEvent.ACTION_UP -> {
+                val hit = pressedTopHit
+                val pulled = topPullSent
+                pressedTopHit = null
+                pressedTopKey = null
+                if (!pulled && hit != null &&
+                    abs(ev.x - downX) <= touchSlop && abs(ev.y - downY) <= touchSlop
+                ) {
+                    try { hit.action() } catch (_: Throwable) {}
+                }
+                topPullSent = false
+                renderTop(force = true)
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                pressedTopHit = null
+                pressedTopKey = null
+                topPullSent = false
+                renderTop(force = true)
+            }
+        }
+    }
+
     private val barActions = object : BarActions {
         override fun nav(action: String) = handleNav(action)
         override fun navLong(action: String) { openLauncherScreen(BarContract.OPEN_BAR_EDITOR) }
@@ -965,6 +1199,11 @@ class SystemBarController(
         override fun command(cmd: VehicleCommand) {
             try { rails.command(cmd, null) } catch (_: Throwable) {}
         }
+    }
+
+    private val topActions = object : TopActions {
+        override fun openPage(page: String) = launchCorePage(page)
+        override fun openEditor() = openLauncherScreen(BarContract.OPEN_BAR_EDITOR)
     }
 
     private fun handleNav(action: String) {

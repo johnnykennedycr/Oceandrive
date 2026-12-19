@@ -86,7 +86,8 @@ class EditBar(
                 if (sel.ref.startsWith("app:")) btn("Trocar app") { callbacks.editSelectedChangeApp() }
                 btn("Remover") { callbacks.editSelectedRemove() }
             } else {
-                addView(context.textView("Fixo neste layout", 11f, look.textMuted), LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { marginEnd = context.dp(8) })
+                if (sel.isPane) btn("Trocar app") { callbacks.editSelectedChangeApp() }
+                else addView(context.textView("Fixo neste layout", 11f, look.textMuted), LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { marginEnd = context.dp(8) })
             }
             btn("Desselecionar") { callbacks.editDeselect() }
         } else {

@@ -209,19 +209,19 @@ class LauncherBar(context: Context, private val host: BarHost) : LinearLayout(co
 
         fun tempKey(isDriver: Boolean) {
             val box = context.horizontalRow()
-            val chevronL = context.textView("\u2039", 18f, look.textMuted).apply {
-                setPadding(context.dp(5), context.dp(4), context.dp(5), context.dp(4))
+            val chevronL = context.textView("\u2039", 20f, look.textMuted).apply {
+                setPadding(context.dp(4), context.dp(3), context.dp(4), context.dp(3))
                 setOnClickListener { host.barClimate(if (isDriver) "temp_driver_down" else "temp_pass_down") }
             }
             val value = context.textView(
                 tempDeci(if (isDriver) s?.driverTempC ?: Float.NaN else s?.passengerTempC ?: Float.NaN),
-                if (largeKey) 17f else 15f, look.text, bold = true
+                if (largeKey) 20f else 18f, look.text, bold = true
             ).apply {
-                setPadding(context.dp(2), context.dp(4), context.dp(2), context.dp(4))
+                setPadding(context.dp(2), context.dp(2), context.dp(2), context.dp(2))
                 setOnClickListener { host.barOpenClimatePanel() }
             }
-            val chevronR = context.textView("\u203A", 18f, look.textMuted).apply {
-                setPadding(context.dp(5), context.dp(4), context.dp(5), context.dp(4))
+            val chevronR = context.textView("\u203A", 20f, look.textMuted).apply {
+                setPadding(context.dp(4), context.dp(3), context.dp(4), context.dp(3))
                 setOnClickListener { host.barClimate(if (isDriver) "temp_driver_up" else "temp_pass_up") }
             }
             box.addView(chevronL, LayoutParams(LayoutParams.WRAP_CONTENT, key))
@@ -241,8 +241,8 @@ class LauncherBar(context: Context, private val host: BarHost) : LinearLayout(co
         }
         val fanColor = if (fanOn) look.accent else look.text
         val fanBox = context.horizontalRow()
-        val fanL = context.textView("\u2039", 18f, look.textMuted).apply {
-            setPadding(context.dp(5), context.dp(4), context.dp(5), context.dp(4))
+        val fanL = context.textView("\u2039", 20f, look.textMuted).apply {
+            setPadding(context.dp(4), context.dp(3), context.dp(4), context.dp(3))
             setOnClickListener { host.barClimate("fan_down") }
         }
         val fanMid = context.horizontalRow().apply {
@@ -254,14 +254,14 @@ class LauncherBar(context: Context, private val host: BarHost) : LinearLayout(co
             setColorFilter(fanColor)
             setPadding(context.dp(2), context.dp(2), context.dp(2), context.dp(2))
         }
-        val fanVal = context.textView(fanText, if (largeKey) 17f else 15f, fanColor, bold = true).apply {
-            setPadding(context.dp(1), context.dp(4), context.dp(2), context.dp(4))
+        val fanVal = context.textView(fanText, if (largeKey) 20f else 18f, fanColor, bold = true).apply {
+            setPadding(context.dp(1), context.dp(2), context.dp(2), context.dp(2))
             setOnClickListener { host.barOpenClimatePanel() }
         }
-        fanMid.addView(fanIcon, LayoutParams(context.dp(22), context.dp(22)))
+        fanMid.addView(fanIcon, LayoutParams(context.dp(26), context.dp(26)))
         fanMid.addView(fanVal, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-        val fanR = context.textView("\u203A", 18f, look.textMuted).apply {
-            setPadding(context.dp(5), context.dp(4), context.dp(5), context.dp(4))
+        val fanR = context.textView("\u203A", 20f, look.textMuted).apply {
+            setPadding(context.dp(4), context.dp(3), context.dp(4), context.dp(3))
             setOnClickListener { host.barClimate("fan_up") }
         }
         fanBox.addView(fanL, LayoutParams(LayoutParams.WRAP_CONTENT, key))

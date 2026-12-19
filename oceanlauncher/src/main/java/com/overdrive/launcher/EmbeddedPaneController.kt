@@ -67,6 +67,8 @@ class EmbeddedPaneController(
         @Volatile var scale: Float = 1f
         @Volatile var failed: Boolean = false
         @Volatile var failNotified: Boolean = false
+        @Volatile var lastState: PaneState? = null
+        @Volatile var retries: Int = 0
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -116,6 +118,7 @@ class EmbeddedPaneController(
             }
             attached = st == PanesContract.OK
             if (attached) {
+                try { p.setFidelity(PanesContract.FIDELITY_FULL) } catch (_: Throwable) {}
                 main.post {
                     for (slot in slots.values) {
                         if (slot.active && slot.desiredApp != null) ensureSlot(slot)
@@ -203,13 +206,17 @@ class EmbeddedPaneController(
             if (id > 0) io.execute { try { panes?.setShown(id, false) } catch (_: Throwable) {} }
             return
         }
-        val changed = slot.desiredApp?.packageName != app.packageName || !slot.active
+        val changed = slot.desiredApp?.packageName != app.packageName ||
+            slot.desiredApp?.className != app.className ||
+            slot.desiredApp?.flags != app.flags ||
+            slot.desiredApp?.fit != app.fit || !slot.active
         slot.desiredApp = app
         slot.active = true
-        slot.failed = false
-        slot.failNotified = false
         slot.view.visibility = View.VISIBLE
         if (changed) {
+            slot.failed = false
+            slot.failNotified = false
+            slot.retries = 0
             slot.launchedPkg = null
             ensureSlot(slot)
             main.postDelayed({
@@ -218,7 +225,9 @@ class EmbeddedPaneController(
                 ) {
                     reportFailed(slot, "no pane frame in time")
                 }
-            }, 6000L)
+            }, 12_000L)
+        } else if (slot.paneId <= 0 && attached && panes != null) {
+            ensureSlot(slot)
         }
     }
 
@@ -335,12 +344,44 @@ class EmbeddedPaneController(
     private fun handleState(s: PaneState?) {
         if (s == null) return
         val slot = slotById(s.paneId)
+        if (slot != null) {
+            slot.lastState = s.copy()
+            if (s.phase == PanesContract.PHASE_RUNNING) {
+                slot.failed = false
+                slot.failNotified = false
+                slot.retries = 0
+            }
+        }
         onState(slot?.key ?: "", s)
         if (slot != null && (s.phase == PanesContract.PHASE_FAILED ||
                 s.phase == PanesContract.PHASE_REFUSED || s.phase == PanesContract.PHASE_ENDED)
         ) {
-            if (slot.appliedGeneration < 0) reportFailed(slot, "phase ${s.phase} reason ${s.reason}")
+            if (slot.appliedGeneration < 0) {
+                reportFailed(slot, "phase ${PanesContract.phaseName(s.phase)} reason ${PanesContract.reasonName(s.reason)}")
+            }
+            // A transient end/failure of a normal app can be recovered by launching it again.
+            if (slot.active && slot.retries < 2 && (s.phase == PanesContract.PHASE_ENDED || s.phase == PanesContract.PHASE_FAILED)) {
+                slot.retries++
+                slot.launchedPkg = null
+                main.postDelayed({
+                    if (slot.active && slot.desiredApp != null && attached) ensureSlot(slot)
+                }, 1_500L)
+            }
         }
+    }
+
+    private fun clearFailedOnFrame(slot: Slot) {
+        if (!slot.failed && !slot.failNotified) return
+        slot.failed = false
+        slot.failNotified = false
+        slot.retries = 0
+        // Let the home show the pane again (a late first frame recovered it).
+        val st = (slot.lastState?.copy() ?: PaneState()).apply {
+            paneId = slot.paneId
+            phase = PanesContract.PHASE_RUNNING
+            reason = PanesContract.REASON_NONE
+        }
+        onState(slot.key, st)
     }
 
     private fun reportFailed(slot: Slot, why: String) {
@@ -411,8 +452,9 @@ class EmbeddedPaneController(
             slot.left = l
             slot.top = t
             slot.scale = sc
+            clearFailedOnFrame(slot)
         } catch (t: Throwable) {
-            reportFailed(slot, "apply: ${t.message}")
+            reportFailed(slot, "apply: ${t.javaClass.simpleName}: ${t.message}")
         }
     }
 
