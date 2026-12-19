@@ -1613,7 +1613,7 @@ public final class BydDeviceHelper {
                         device,
                         listener,
                         android.hardware.bydauto.tyre.AbsBYDAutoTyreListener.class,
-                        com.overdrive.app.byd.BydFeatureIds.INSTRUMENT_TYRE_TEMP_IDS,
+                        com.overdrive.app.byd.BydFeatureIds.TYRE_EVENT_IDS,
                         true,
                         "Tyre");
             }

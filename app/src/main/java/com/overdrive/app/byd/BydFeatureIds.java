@@ -263,12 +263,60 @@ public final class BydFeatureIds {
     public static final int INSTRUMENT_RB_TYRE_TEMPERATURE = resolveOrFallback(
         "Instrument.RB_TYRE_TEMPERATURE", 1246797884);
 
+    /** Legacy TPMS pressure feature IDs seen in BYDAutoFeatureIds (kPa / instrument pressure unit). */
+    public static final int INSTRUMENT_LF_TYRE_PRESSURE = resolveAnyOrFallback(0x4A506010,
+        "Instrument.LF_TYRE_PRESSURE", "Instrument.LF_TYRE_PRESSURE_VALUE");
+    public static final int INSTRUMENT_RF_TYRE_PRESSURE = resolveAnyOrFallback(0x4A50601C,
+        "Instrument.RF_TYRE_PRESSURE", "Instrument.RF_TYRE_PRESSURE_VALUE");
+    public static final int INSTRUMENT_LB_TYRE_PRESSURE = resolveAnyOrFallback(0x4A506028,
+        "Instrument.LB_TYRE_PRESSURE", "Instrument.LB_TYRE_PRESSURE_VALUE");
+    public static final int INSTRUMENT_RB_TYRE_PRESSURE = resolveAnyOrFallback(0x4A506034,
+        "Instrument.RB_TYRE_PRESSURE", "Instrument.RB_TYRE_PRESSURE_VALUE");
+    public static final int[] INSTRUMENT_TYRE_PRESSURE_IDS = {
+        INSTRUMENT_LF_TYRE_PRESSURE,
+        INSTRUMENT_RF_TYRE_PRESSURE,
+        INSTRUMENT_LB_TYRE_PRESSURE,
+        INSTRUMENT_RB_TYRE_PRESSURE
+    };
+
+    /** Tyre device pressure feature IDs: FL, RF, RL, RR in kPa. */
+    public static final int TYRE_LF_PRESSURE = resolveAnyOrFallback(-1728052956,
+        "TYRE_LF_PRESSURE", "TYRE_LF_PRESSURE_VALUE", "Tyre.LF_PRESSURE", "Tyre.LF_TYRE_PRESSURE");
+    public static final int TYRE_RF_PRESSURE = resolveAnyOrFallback(-1728052952,
+        "TYRE_RF_PRESSURE", "TYRE_RF_PRESSURE_VALUE", "Tyre.RF_PRESSURE", "Tyre.RF_TYRE_PRESSURE");
+    public static final int TYRE_LR_PRESSURE = resolveAnyOrFallback(-1728052948,
+        "TYRE_LR_PRESSURE", "TYRE_LR_PRESSURE_VALUE", "Tyre.LR_PRESSURE", "Tyre.LR_TYRE_PRESSURE");
+    public static final int TYRE_RR_PRESSURE = resolveAnyOrFallback(-1728052944,
+        "TYRE_RR_PRESSURE", "TYRE_RR_PRESSURE_VALUE", "Tyre.RR_PRESSURE", "Tyre.RR_TYRE_PRESSURE");
+    public static final int[] TYRE_PRESSURE_IDS = {
+        TYRE_LF_PRESSURE,
+        TYRE_RF_PRESSURE,
+        TYRE_LR_PRESSURE,
+        TYRE_RR_PRESSURE
+    };
+
     /** All instrument tyre temperature feature IDs for listener subscription */
     public static final int[] INSTRUMENT_TYRE_TEMP_IDS = {
         INSTRUMENT_LF_TYRE_TEMPERATURE,
         INSTRUMENT_RF_TYRE_TEMPERATURE,
         INSTRUMENT_LB_TYRE_TEMPERATURE,
         INSTRUMENT_RB_TYRE_TEMPERATURE
+    };
+
+    /** Tyre event feature IDs subscribed on the legacy Tyre listener. */
+    public static final int[] TYRE_EVENT_IDS = {
+        INSTRUMENT_LF_TYRE_TEMPERATURE,
+        INSTRUMENT_RF_TYRE_TEMPERATURE,
+        INSTRUMENT_LB_TYRE_TEMPERATURE,
+        INSTRUMENT_RB_TYRE_TEMPERATURE,
+        INSTRUMENT_LF_TYRE_PRESSURE,
+        INSTRUMENT_RF_TYRE_PRESSURE,
+        INSTRUMENT_LB_TYRE_PRESSURE,
+        INSTRUMENT_RB_TYRE_PRESSURE,
+        TYRE_LF_PRESSURE,
+        TYRE_RF_PRESSURE,
+        TYRE_LR_PRESSURE,
+        TYRE_RR_PRESSURE
     };
     public static final int INSTRUMENT_CHARGING_CHARGE_PERCENT_DD = resolveOrFallback("Instrument.CHARGING_CHARGE_PERCENT_DD", 842006544);
     public static final int INSTRUMENT_CHARGING_CHARGE_POWER_DD = resolveOrFallback("Instrument.CHARGING_CHARGE_POWER_DD", 842006552);

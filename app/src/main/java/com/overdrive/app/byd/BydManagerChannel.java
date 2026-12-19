@@ -620,9 +620,25 @@ public final class BydManagerChannel {
     public static int getInt(Context ctx, Object device, int featureId) {
         int type = BydDeviceHelper.deviceTypeOf(device);
         if (type == Integer.MIN_VALUE) return Integer.MIN_VALUE;
+        return getIntForDeviceType(ctx, type, featureId);
+    }
+
+    /**
+     * Explicit device-type variant for callers that know the BYD device type (e.g. 1016 Tyre /
+     * 1007 Instrument) even when no live device handle is available.
+     */
+    public static int getIntForDeviceType(Context ctx, int type, int featureId) {
+        if (type == Integer.MIN_VALUE) return Integer.MIN_VALUE;
         int v = invokeInt(deviceManager(ctx), type, featureId, "deviceManager");
         if (v != Integer.MIN_VALUE) return v;
         return invokeInt(autoManager(ctx), type, featureId, "autoManager");
+    }
+
+    public static double getDoubleForDeviceType(Context ctx, int type, int featureId) {
+        if (type == Integer.MIN_VALUE) return Double.NaN;
+        double v = invokeDouble(deviceManager(ctx), type, featureId, "deviceManager");
+        if (!Double.isNaN(v)) return v;
+        return invokeDouble(autoManager(ctx), type, featureId, "autoManager");
     }
 
     private static int invokeInt(Object target, int type, int featureId, String which) {

@@ -12518,8 +12518,17 @@ public class BydDataCollector {
             "getTyrePressureLeftRear", "getTyrePressureRightRear"
     };
     private static final int INSTRUMENT_PRESSURE_UNIT_CATEGORY = 2;
+    private static final int LEGACY_TYRE_DEVICE_TYPE = 1016;
+    private static final int LEGACY_INSTRUMENT_DEVICE_TYPE = 1007;
     private volatile int legacyTyrePressureUnit = 0;
     private volatile boolean loggedLegacyPressureFallback = false;
+    private final int[] legacyTyrePressureCache = new int[]{
+            BydVehicleData.UNAVAILABLE, BydVehicleData.UNAVAILABLE,
+            BydVehicleData.UNAVAILABLE, BydVehicleData.UNAVAILABLE
+    };
+    private final java.util.HashMap<Integer, Long> lastAutoServicePressureTryMs =
+            new java.util.HashMap<>();
+    private volatile boolean loggedLegacyPressureEvent = false;
 
     /** Cluster display pressure unit: 1=bar, 2=psi, 3=kPa; 0 while unknown. */
     private int legacyTyrePressureUnit() {
@@ -12553,53 +12562,284 @@ public class BydDataCollector {
         return unit;
     }
 
+    private static float legacyNumericOrNaN(Object v) {
+        if (v == null) return Float.NaN;
+        if (v instanceof Number) {
+            double d = ((Number) v).doubleValue();
+            return Double.isFinite(d) ? (float) d : Float.NaN;
+        }
+        int i = BydDeviceHelper.getIntValue(v);
+        double d = BydDeviceHelper.getDoubleValue(v);
+        if (i != Integer.MIN_VALUE && i != 0) return (float) i;
+        if (Double.isFinite(d) && d != 0.0) return (float) d;
+        if (i != Integer.MIN_VALUE) return (float) i;
+        return Float.NaN;
+    }
+
+    private static double legacyPressurePenalty(int kpa) {
+        if (kpa == BydVehicleData.UNAVAILABLE) return 1000.0;
+        if (kpa >= 200 && kpa <= 300) return 0.0;
+        if (kpa >= 170 && kpa <= 340) return 1.0 + Math.abs(kpa - 250) / 100.0;
+        return 20.0 + Math.abs(kpa - 250) / 20.0;
+    }
+
     /**
-     * Legacy (DiLink 3/4) pressure: the area getter when present, else the instrument cluster's
-     * per-wheel getter (pressure and temperature the driver actually sees), else the older
-     * per-wheel float getters exposed by some DiLink 3 firmwares.
+     * Decodes a four-wheel raw array with the scale (cluster unit, bar/psi/kPa interpretations or
+     * plain kPa) that yields the most plausible tyre pressures. Feature IDs and legacy firmwares
+     * disagree on whether the raw value is kPa or tenths of the cluster's display unit.
      */
-    private int legacyTyrePressureForWheelKpa(int idx, int unit) {
-        if (tyreDevice != null) {
-            Object p = BydDeviceHelper.callGetter(
-                    tyreDevice, "getTyrePressureValue", idx + 1);
-            if (p instanceof Number) {
-                int kpa = decodeAreaTyrePressureKpa(((Number) p).floatValue());
-                if (kpa != BydVehicleData.UNAVAILABLE) return kpa;
+    static int[] decodeLegacyPressureArray(float[] raws, int unit, boolean allowAreaKpa) {
+        int[] best = new int[]{BydVehicleData.UNAVAILABLE, BydVehicleData.UNAVAILABLE,
+                BydVehicleData.UNAVAILABLE, BydVehicleData.UNAVAILABLE};
+        double bestScore = Double.MAX_VALUE;
+        int modes = allowAreaKpa ? 6 : 5;
+        for (int mode = 0; mode < modes; mode++) {
+            int[] cand = new int[4];
+            int valid = 0;
+            double score = 0.0;
+            for (int i = 0; i < 4; i++) {
+                float raw = raws != null && i < raws.length ? raws[i] : Float.NaN;
+                int kpa;
+                if (mode == 5) {
+                    kpa = decodeAreaTyrePressureKpa(raw);
+                } else {
+                    int u = mode == 0 ? unit : mode == 1 ? 0 : mode - 1;
+                    kpa = decodeClusterTyrePressureKpa(raw, u);
+                }
+                cand[i] = kpa;
+                if (kpa != BydVehicleData.UNAVAILABLE) valid++;
+                score += legacyPressurePenalty(kpa);
+            }
+            if (valid == 0) continue;
+            score -= valid * 5.0;
+            if (score < bestScore) {
+                bestScore = score;
+                best = cand;
             }
         }
-        if (instrumentDevice != null) {
-            Object p = BydDeviceHelper.callGetter(
-                    instrumentDevice, "getWheelPressure", INSTRUMENT_DEVICE_SLOTS[idx]);
-            if (p instanceof Number) {
-                int kpa = decodeClusterTyrePressureKpa(((Number) p).floatValue(), unit);
-                if (kpa != BydVehicleData.UNAVAILABLE) {
+        return best;
+    }
+
+    /**
+     * Reads one generic pressure feature ID through every available channel: per-device
+     * get(int[], Class), typed get(deviceType, id), manager getInt/getDouble and the direct
+     * autoservice binder. Returns NaN when no channel yields a usable value.
+     */
+    private float readLegacyFeatureRaw(Object device, int deviceType, int featureId) {
+        float first = Float.NaN;
+        if (device != null) {
+            Object v = BydDeviceHelper.callGetEventValue(device, featureId);
+            float f = legacyNumericOrNaN(v);
+            if (Float.isFinite(f) && f != 0f) return f;
+            if (Float.isFinite(f) && !Float.isFinite(first)) first = f;
+            v = BydDeviceHelper.callGet(device, featureId, Integer.TYPE);
+            f = legacyNumericOrNaN(v);
+            if (Float.isFinite(f) && f != 0f) return f;
+            if (Float.isFinite(f) && !Float.isFinite(first)) first = f;
+            v = BydDeviceHelper.callGetProbing(device, featureId, true);
+            f = legacyNumericOrNaN(v);
+            if (Float.isFinite(f) && f != 0f) return f;
+            if (Float.isFinite(f) && !Float.isFinite(first)) first = f;
+            v = BydDeviceHelper.callGetWithDeviceType(device, deviceType, featureId);
+            f = legacyNumericOrNaN(v);
+            if (Float.isFinite(f) && f != 0f) return f;
+            if (Float.isFinite(f) && !Float.isFinite(first)) first = f;
+        }
+        int iv = BydManagerChannel.getIntForDeviceType(context, deviceType, featureId);
+        if (iv != Integer.MIN_VALUE && iv != 0 && iv != 65535 && iv != -10011
+                && iv != BydFeatureIds.INVALID_VALUE && iv != BydFeatureIds.INVALID_VALUE_2) {
+            return iv;
+        }
+        double dv = BydManagerChannel.getDoubleForDeviceType(context, deviceType, featureId);
+        if (Double.isFinite(dv) && dv != 0.0) return (float) dv;
+        try {
+            long now = SystemClock.elapsedRealtime();
+            boolean due;
+            synchronized (lastAutoServicePressureTryMs) {
+                Long prev = lastAutoServicePressureTryMs.get(featureId);
+                due = prev == null || now - prev >= 5_000L;
+                if (due) lastAutoServicePressureTryMs.put(featureId, now);
+            }
+            if (due && !com.overdrive.app.byd.AutoServiceBridge.INSTANCE.isUsingShellCall()) {
+                int av = com.overdrive.app.byd.AutoServiceBridge.INSTANCE.getInt(featureId, 0);
+                if (av != com.overdrive.app.byd.AutoServiceBridge.INVALID_VALUE && av != 0
+                        && av != 65535 && av != -10011
+                        && av != BydFeatureIds.INVALID_VALUE && av != BydFeatureIds.INVALID_VALUE_2
+                        && av != com.overdrive.app.byd.AutoServiceBridge.ERROR_NO_BINDER
+                        && av != com.overdrive.app.byd.AutoServiceBridge.ERROR_TRANSACT_FALSE
+                        && av != com.overdrive.app.byd.AutoServiceBridge.ERROR_TRANSACT_EXC
+                        && av != com.overdrive.app.byd.AutoServiceBridge.ERROR_SHELL_CALL
+                        && av != com.overdrive.app.byd.AutoServiceBridge.ERROR_UNSUPPORTED_MODE) {
+                    return av;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return first;
+    }
+
+    private static boolean anyMissingPressure(int[] pressures) {
+        for (int p : pressures) if (p == BydVehicleData.UNAVAILABLE || p <= 0) return true;
+        return false;
+    }
+
+    /**
+     * Legacy (DiLink 3/4) pressure: reads every known channel and keeps the most plausible
+     * reading per wheel. Covers the SDK area getter, the instrument cluster's getWheelPressure,
+     * the per-wheel float getters, instrument/tyre feature IDs and the last valid callback or
+     * poll result (so a sleeping HAL getter never blanks a reading the car already reported).
+     */
+    private int[] readLegacyTyrePressures(int unit) {
+        int[] out = new int[]{BydVehicleData.UNAVAILABLE, BydVehicleData.UNAVAILABLE,
+                BydVehicleData.UNAVAILABLE, BydVehicleData.UNAVAILABLE};
+        Object[] rawTyreGet = new Object[4];
+        Object[] rawWheel = new Object[4];
+        Object[] rawTyreFloat = new Object[4];
+        float[] rawInstrFeature = new float[]{Float.NaN, Float.NaN, Float.NaN, Float.NaN};
+        float[] rawTyreFeature = new float[]{Float.NaN, Float.NaN, Float.NaN, Float.NaN};
+
+        if (tyreDevice != null) {
+            float[] raws = new float[]{Float.NaN, Float.NaN, Float.NaN, Float.NaN};
+            for (int i = 0; i < 4; i++) {
+                Object p = BydDeviceHelper.callGetter(tyreDevice, "getTyrePressureValue", i + 1);
+                rawTyreGet[i] = p;
+                raws[i] = legacyNumericOrNaN(p);
+            }
+            int[] decoded = decodeLegacyPressureArray(raws, unit, true);
+            for (int i = 0; i < 4; i++) if (decoded[i] != BydVehicleData.UNAVAILABLE) out[i] = decoded[i];
+        }
+        if (anyMissingPressure(out) && instrumentDevice != null) {
+            float[] raws = new float[]{Float.NaN, Float.NaN, Float.NaN, Float.NaN};
+            for (int i = 0; i < 4; i++) {
+                if (out[i] != BydVehicleData.UNAVAILABLE) continue;
+                Object p = BydDeviceHelper.callGetter(
+                        instrumentDevice, "getWheelPressure", INSTRUMENT_DEVICE_SLOTS[i]);
+                rawWheel[i] = p;
+                raws[i] = legacyNumericOrNaN(p);
+            }
+            int[] decoded = decodeLegacyPressureArray(raws, unit, false);
+            for (int i = 0; i < 4; i++) {
+                if (out[i] == BydVehicleData.UNAVAILABLE && decoded[i] != BydVehicleData.UNAVAILABLE) {
+                    out[i] = decoded[i];
                     if (!loggedLegacyPressureFallback) {
                         loggedLegacyPressureFallback = true;
                         logger.info("Tyre pressure from InstrumentDevice.getWheelPressure("
-                                + INSTRUMENT_DEVICE_SLOTS[idx] + ") unit=" + unit
-                                + " raw=" + p + " -> " + kpa + " kPa");
+                                + INSTRUMENT_DEVICE_SLOTS[i] + ") unit=" + unit
+                                + " raw=" + rawWheel[i] + " -> " + decoded[i] + " kPa");
                     }
-                    return kpa;
                 }
             }
         }
-        if (tyreDevice != null && idx >= 0 && idx < LEGACY_TYRE_PRESSURE_GETTERS.length) {
-            Object p = BydDeviceHelper.callGetter(
-                    tyreDevice, LEGACY_TYRE_PRESSURE_GETTERS[idx]);
-            if (p instanceof Number) {
-                int kpa = decodeClusterTyrePressureKpa(((Number) p).floatValue(), unit);
-                if (kpa != BydVehicleData.UNAVAILABLE) {
+        if (anyMissingPressure(out) && tyreDevice != null) {
+            float[] raws = new float[]{Float.NaN, Float.NaN, Float.NaN, Float.NaN};
+            for (int i = 0; i < 4; i++) {
+                if (out[i] != BydVehicleData.UNAVAILABLE) continue;
+                Object p = BydDeviceHelper.callGetter(tyreDevice, LEGACY_TYRE_PRESSURE_GETTERS[i]);
+                rawTyreFloat[i] = p;
+                raws[i] = legacyNumericOrNaN(p);
+            }
+            int[] decoded = decodeLegacyPressureArray(raws, unit, false);
+            for (int i = 0; i < 4; i++) {
+                if (out[i] == BydVehicleData.UNAVAILABLE && decoded[i] != BydVehicleData.UNAVAILABLE) {
+                    out[i] = decoded[i];
                     if (!loggedLegacyPressureFallback) {
                         loggedLegacyPressureFallback = true;
-                        logger.info("Tyre pressure from "
-                                + LEGACY_TYRE_PRESSURE_GETTERS[idx] + "() unit=" + unit
-                                + " raw=" + p + " -> " + kpa + " kPa");
+                        logger.info("Tyre pressure from " + LEGACY_TYRE_PRESSURE_GETTERS[i]
+                                + "() unit=" + unit + " raw=" + rawTyreFloat[i]
+                                + " -> " + decoded[i] + " kPa");
                     }
-                    return kpa;
                 }
             }
         }
-        return BydVehicleData.UNAVAILABLE;
+        if (anyMissingPressure(out)) {
+            for (int i = 0; i < 4; i++) {
+                if (out[i] != BydVehicleData.UNAVAILABLE) continue;
+                rawInstrFeature[i] = readLegacyFeatureRaw(
+                        instrumentDevice, LEGACY_INSTRUMENT_DEVICE_TYPE,
+                        BydFeatureIds.INSTRUMENT_TYRE_PRESSURE_IDS[i]);
+            }
+            int[] decoded = decodeLegacyPressureArray(rawInstrFeature, unit, true);
+            for (int i = 0; i < 4; i++) {
+                if (out[i] == BydVehicleData.UNAVAILABLE && decoded[i] != BydVehicleData.UNAVAILABLE) {
+                    out[i] = decoded[i];
+                    if (!loggedLegacyPressureFallback) {
+                        loggedLegacyPressureFallback = true;
+                        logger.info("Tyre pressure from Instrument feature 0x"
+                                + Integer.toHexString(BydFeatureIds.INSTRUMENT_TYRE_PRESSURE_IDS[i])
+                                + " unit=" + unit + " raw=" + rawInstrFeature[i]
+                                + " -> " + decoded[i] + " kPa");
+                    }
+                }
+            }
+        }
+        if (anyMissingPressure(out)) {
+            for (int i = 0; i < 4; i++) {
+                if (out[i] != BydVehicleData.UNAVAILABLE) continue;
+                rawTyreFeature[i] = readLegacyFeatureRaw(
+                        tyreDevice, LEGACY_TYRE_DEVICE_TYPE,
+                        BydFeatureIds.TYRE_PRESSURE_IDS[i]);
+            }
+            int[] decoded = decodeLegacyPressureArray(rawTyreFeature, unit, true);
+            for (int i = 0; i < 4; i++) {
+                if (out[i] == BydVehicleData.UNAVAILABLE && decoded[i] != BydVehicleData.UNAVAILABLE) {
+                    out[i] = decoded[i];
+                    if (!loggedLegacyPressureFallback) {
+                        loggedLegacyPressureFallback = true;
+                        logger.info("Tyre pressure from Tyre feature 0x"
+                                + Integer.toHexString(BydFeatureIds.TYRE_PRESSURE_IDS[i])
+                                + " raw=" + rawTyreFeature[i] + " -> " + decoded[i] + " kPa");
+                    }
+                }
+            }
+        }
+        int[] probe = out.clone();
+        synchronized (legacyTyrePressureCache) {
+            for (int i = 0; i < 4; i++) {
+                if (out[i] != BydVehicleData.UNAVAILABLE && out[i] > 0) {
+                    legacyTyrePressureCache[i] = out[i];
+                } else if (legacyTyrePressureCache[i] > 0) {
+                    out[i] = legacyTyrePressureCache[i];
+                }
+            }
+        }
+        logLegacyTyreProbe(probe, out, unit, rawTyreGet, rawWheel, rawTyreFloat,
+                rawInstrFeature, rawTyreFeature);
+        return out;
+    }
+
+    private void cacheLegacyTyrePressure(int idx, int kpa) {
+        if (idx < 0 || idx >= 4 || kpa == BydVehicleData.UNAVAILABLE || kpa <= 0) return;
+        synchronized (legacyTyrePressureCache) {
+            legacyTyrePressureCache[idx] = kpa;
+        }
+    }
+
+    private void publishTyrePressureWheel(int idx, int kpa) {
+        if (idx < 0 || idx >= 4 || kpa == BydVehicleData.UNAVAILABLE || kpa <= 0) return;
+        cacheLegacyTyrePressure(idx, kpa);
+        BydVehicleData current = snapshot.get();
+        if (current == null) return;
+        int[] pressures = fourWheelValues(current.tyrePressure);
+        pressures[idx] = kpa;
+        publishNonChargingSnapshot(current.toBuilder().tyrePressure(pressures).build());
+    }
+
+    private static int tyrePressureFeatureIndex(int[] ids, int featureId) {
+        if (ids == null) return -1;
+        for (int i = 0; i < ids.length && i < 4; i++) if (ids[i] == featureId) return i;
+        return -1;
+    }
+
+    private static int decodeTyreEventPressureKpa(float raw, int unit, boolean instrumentScale) {
+        if (!Float.isFinite(raw)) return BydVehicleData.UNAVAILABLE;
+        float[] one = new float[]{raw, Float.NaN, Float.NaN, Float.NaN};
+        int[] decoded = decodeLegacyPressureArray(one, unit, true);
+        if (decoded[0] != BydVehicleData.UNAVAILABLE) return decoded[0];
+        if (!instrumentScale) {
+            int area = decodeAreaTyrePressureKpa(raw);
+            if (area != BydVehicleData.UNAVAILABLE) return area;
+        }
+        return decodeClusterTyrePressureKpa(raw, unit);
     }
 
     private static int[] fourWheelValues(int[] current) {
@@ -12642,7 +12882,8 @@ public class BydDataCollector {
                 else if (raw > 700f && raw <= 4500f) kpa = raw / 10.0;
                 break;
             default:
-                if (raw >= 100f && raw <= 450f) kpa = raw;
+                if (raw >= 50f && raw <= 700f) kpa = raw;
+                else if (raw > 700f && raw <= 4500f) kpa = raw / 10.0;
                 else if (raw >= 1.2f && raw <= 4.5f) kpa = raw * 100.0;
                 else if (raw >= 12f && raw <= 45f) kpa = raw * 10.0;
                 break;
@@ -12679,21 +12920,42 @@ public class BydDataCollector {
     private long lastTyreProbeLogMs;
     private String lastTyreProbeKey = "";
 
-    /** #456 diagnostic: log the legacy kPa beside the ByType getter (first read, then on change at most every 10 min). */
-    private void logLegacyTyreProbe(int[] legacyKpa) {
+    /**
+     * Legacy TPMS diagnostic: logs the decoded pressures and the raw answer of every source
+     * (first read, on change, and every 60 s while pressure is missing) so a missing reading is
+     * distinguishable from an unsupported scale or a dead channel in a field log.
+     */
+    private void logLegacyTyreProbe(int[] decodedLive, int[] decodedOut, int unit,
+                                    Object[] rawTyreGet, Object[] rawWheel, Object[] rawTyreFloat,
+                                    float[] rawInstrFeature, float[] rawTyreFeature) {
         try {
-            for (int kpa : legacyKpa) if (kpa <= 0 || kpa >= 1000) return;
             long now = SystemClock.elapsedRealtime();
-            String key = java.util.Arrays.toString(legacyKpa);
-            if (key.equals(lastTyreProbeKey)
-                    || (lastTyreProbeLogMs != 0L && now - lastTyreProbeLogMs < 600_000L)) return;
+            boolean missing = anyMissingPressure(decodedOut);
+            String key = java.util.Arrays.toString(decodedOut) + "|unit=" + unit + "|missing=" + missing;
+            if (key.equals(lastTyreProbeKey)) {
+                if (!missing || (lastTyreProbeLogMs != 0L && now - lastTyreProbeLogMs < 60_000L)) return;
+            } else if (!missing && lastTyreProbeLogMs != 0L && now - lastTyreProbeLogMs < 1_000L) {
+                return;
+            }
+            lastTyreProbeKey = key;
+            lastTyreProbeLogMs = now;
             Object[] byType = new Object[4];
             for (int i = 0; i < 4; i++) {
                 byType[i] = BydDeviceHelper.callGetter(tyreDevice, "getTyrePressureValueByType", i + 1);
             }
-            lastTyreProbeKey = key;
-            lastTyreProbeLogMs = now;
-            logger.info("Tyre probe: legacy kPa=" + key + " byType=" + java.util.Arrays.toString(byType));
+            StringBuilder sb = new StringBuilder("Tyre probe: decoded=")
+                    .append(java.util.Arrays.toString(decodedOut))
+                    .append(" live=").append(java.util.Arrays.toString(decodedLive))
+                    .append(" unit=").append(unit)
+                    .append(" devices[tyre=").append(tyreDevice != null)
+                    .append(",instrument=").append(instrumentDevice != null).append(']')
+                    .append(" rawTyreValue=").append(java.util.Arrays.toString(rawTyreGet))
+                    .append(" rawWheelPressure=").append(java.util.Arrays.toString(rawWheel))
+                    .append(" rawTyreFloat=").append(java.util.Arrays.toString(rawTyreFloat))
+                    .append(" rawInstrumentFeature=").append(java.util.Arrays.toString(rawInstrFeature))
+                    .append(" rawTyreFeature=").append(java.util.Arrays.toString(rawTyreFeature))
+                    .append(" byType=").append(java.util.Arrays.toString(byType));
+            logger.info(sb.toString());
         } catch (Throwable ignored) {
             // Diagnostic only.
         }
@@ -12717,11 +12979,11 @@ public class BydDataCollector {
             boolean adapterReady = !dilink5
                     || BydDeviceHelper.isDiLink5AdapterReady(
                             context, tyreDevice, "getCarBodyManager");
-            // DI5 ByType values follow the cluster pressure unit; legacy
-            // values are raw kPa. Areas: 1=FL, 2=FR, 3=RL, 4=RR.
+            // DI5 ByType values follow the cluster pressure unit; legacy values are decoded per source.
+            // Areas: 1=FL, 2=FR, 3=RL, 4=RR.
             int[] pressures = dilink5
                     ? fourWheelValues(b.tyrePressure)
-                    : new int[4];
+                    : readLegacyTyrePressures(legacyUnit);
             int[] pressureStates = dilink5
                     ? fourWheelValues(b.tyrePressureState)
                     : new int[4];
@@ -12743,8 +13005,7 @@ public class BydDataCollector {
                             pressures[i], pressure, nowElapsed,
                             diLink5TyrePressureAt.get(i));
                 } else {
-                    int kpa = legacyTyrePressureForWheelKpa(i, legacyUnit);
-                    pressures[i] = kpa == BydVehicleData.UNAVAILABLE ? -1 : kpa;
+                    // Already read above for all four wheels (all legacy pressure sources).
                 }
                 Object s = !dilink5 || adapterReady
                         ? BydDeviceHelper.callGetter(
@@ -12811,7 +13072,6 @@ public class BydDataCollector {
                 if (!dilink5) pollPerWheelTyreTemp(i);
             }
             b.tyrePressure(pressures);
-            if (!dilink5) logLegacyTyreProbe(pressures);
             b.tyrePressureState(pressureStates);
             b.tyreAirLeakState(airLeakStates);
             b.tyreSignalState(signalStates);
@@ -13617,6 +13877,33 @@ public class BydDataCollector {
                 else if (eventId == BydFeatureIds.INSTRUMENT_RB_TYRE_TEMPERATURE) idx = 3;
 
                 if (idx < 0) {
+                    int pIdx = tyrePressureFeatureIndex(
+                            BydFeatureIds.INSTRUMENT_TYRE_PRESSURE_IDS, eventId);
+                    boolean instrumentPressure = pIdx >= 0;
+                    if (!instrumentPressure) {
+                        pIdx = tyrePressureFeatureIndex(BydFeatureIds.TYRE_PRESSURE_IDS, eventId);
+                    }
+                    if (pIdx >= 0) {
+                        float raw = legacyNumericOrNaN(eventValue);
+                        int kpa = decodeTyreEventPressureKpa(
+                                raw, legacyTyrePressureUnit(), instrumentPressure);
+                        if (kpa != BydVehicleData.UNAVAILABLE) {
+                            cacheLegacyTyrePressure(pIdx, kpa);
+                            if (!loggedLegacyPressureEvent) {
+                                loggedLegacyPressureEvent = true;
+                                logger.info("Tyre pressure FIRST event: wheel=" + pIdx
+                                        + " (id=" + eventId + ") raw=" + raw + " -> " + kpa + " kPa");
+                            }
+                            BydVehicleData current = snapshot.get();
+                            if (current != null) {
+                                int[] pressures = fourWheelValues(current.tyrePressure);
+                                pressures[pIdx] = kpa;
+                                publishNonChargingSnapshot(current.toBuilder()
+                                        .tyrePressure(pressures).build());
+                            }
+                        }
+                        return;
+                    }
                     // Unknown feature ID — log once per ID so the next log
                     // capture surfaces real per-wheel temperature IDs we
                     // can add to BydFeatureIds.
@@ -13661,6 +13948,36 @@ public class BydDataCollector {
                 if (current != null) {
                     publishNonChargingSnapshot(current.toBuilder()
                             .tyreTemperature(snapshotTyreTemperatures()).build());
+                }
+                return;
+            }
+
+            if (!isDiLink5Vehicle()
+                    && ("onTyrePressureValueChanged".equals(method)
+                            || "onTyrePressureValueByTypeChanged".equals(method))
+                    && args.length >= 2 && args[0] instanceof Number && args[1] instanceof Number) {
+                int area = ((Number) args[0]).intValue();
+                if (area >= 1 && area <= 4) {
+                    float raw = ((Number) args[1]).floatValue();
+                    int kpa = decodeAreaTyrePressureKpa(raw);
+                    if (kpa == BydVehicleData.UNAVAILABLE) {
+                        kpa = decodeTyreEventPressureKpa(raw, legacyTyrePressureUnit(), false);
+                    }
+                    if (kpa != BydVehicleData.UNAVAILABLE) {
+                        cacheLegacyTyrePressure(area - 1, kpa);
+                        if (!loggedLegacyPressureEvent) {
+                            loggedLegacyPressureEvent = true;
+                            logger.info("Tyre pressure FIRST callback: " + method + " area=" + area
+                                    + " raw=" + raw + " -> " + kpa + " kPa");
+                        }
+                        BydVehicleData current = snapshot.get();
+                        if (current != null) {
+                            int[] pressures = fourWheelValues(current.tyrePressure);
+                            pressures[area - 1] = kpa;
+                            publishNonChargingSnapshot(current.toBuilder()
+                                    .tyrePressure(pressures).build());
+                        }
+                    }
                 }
                 return;
             }
@@ -16818,6 +17135,28 @@ public class BydDataCollector {
                         BydVehicleData.Builder next = current.toBuilder();
                         collectTyre(next);
                         publishNonChargingSnapshot(next.build());
+                    }
+                }
+                return;
+            }
+            int pIdx = tyrePressureFeatureIndex(
+                    BydFeatureIds.INSTRUMENT_TYRE_PRESSURE_IDS, featureId);
+            if (pIdx >= 0 && !isDiLink5Vehicle()) {
+                float raw = legacyNumericOrNaN(args[1]);
+                int kpa = decodeTyreEventPressureKpa(raw, legacyTyrePressureUnit(), true);
+                if (kpa != BydVehicleData.UNAVAILABLE) {
+                    cacheLegacyTyrePressure(pIdx, kpa);
+                    if (!loggedLegacyPressureEvent) {
+                        loggedLegacyPressureEvent = true;
+                        logger.info("Tyre pressure FIRST instrument event: wheel=" + pIdx
+                                + " (id=" + featureId + ") raw=" + raw + " -> " + kpa + " kPa");
+                    }
+                    BydVehicleData current = snapshot.get();
+                    if (current != null) {
+                        int[] pressures = fourWheelValues(current.tyrePressure);
+                        pressures[pIdx] = kpa;
+                        publishNonChargingSnapshot(current.toBuilder()
+                                .tyrePressure(pressures).build());
                     }
                 }
                 return;

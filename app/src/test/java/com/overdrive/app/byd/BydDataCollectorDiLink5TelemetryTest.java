@@ -98,6 +98,18 @@ public class BydDataCollectorDiLink5TelemetryTest {
     }
 
     @Test
+    public void legacyPressureArrayPicksPlausibleScale() {
+        assertArrayEquals(new int[]{250, 252, 248, 251},
+                BydDataCollector.decodeLegacyPressureArray(new float[]{250f, 252f, 248f, 251f}, 2, true));
+        assertArrayEquals(new int[]{221, 228, 234, 231},
+                BydDataCollector.decodeLegacyPressureArray(new float[]{320f, 330f, 340f, 335f}, 2, true));
+        assertArrayEquals(new int[]{250, 260, 240, 250},
+                BydDataCollector.decodeLegacyPressureArray(new float[]{25f, 26f, 24f, 25f}, 1, false));
+        assertArrayEquals(new int[]{250, 260, 240, 250},
+                BydDataCollector.decodeLegacyPressureArray(new float[]{2500f, 2600f, 2400f, 2500f}, 0, true));
+    }
+
+    @Test
     public void normalizesDiLink5PressureUnitsAndDriveModes() {
         assertEquals(270, BydDataCollector.decodeDiLink5TyrePressureKpa(27f, 1));
         assertEquals(276, BydDataCollector.decodeDiLink5TyrePressureKpa(401f, 2));
