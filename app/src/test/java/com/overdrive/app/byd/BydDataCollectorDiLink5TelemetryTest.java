@@ -82,6 +82,22 @@ public class BydDataCollectorDiLink5TelemetryTest {
     }
 
     @Test
+    public void legacyPressureAcceptsAreaKpaAndDecodesClusterUnits() {
+        assertEquals(250, BydDataCollector.decodeAreaTyrePressureKpa(250f));
+        assertEquals(BydVehicleData.UNAVAILABLE, BydDataCollector.decodeAreaTyrePressureKpa(0f));
+        assertEquals(BydVehicleData.UNAVAILABLE, BydDataCollector.decodeAreaTyrePressureKpa(-1f));
+        assertEquals(BydVehicleData.UNAVAILABLE, BydDataCollector.decodeAreaTyrePressureKpa(4095f));
+        // Cluster/fallback getters report tenths of the display unit: 40.0 psi (400 or 40).
+        assertEquals(276, BydDataCollector.decodeClusterTyrePressureKpa(400f, 2));
+        assertEquals(276, BydDataCollector.decodeClusterTyrePressureKpa(40f, 2));
+        assertEquals(270, BydDataCollector.decodeClusterTyrePressureKpa(27f, 1));
+        assertEquals(270, BydDataCollector.decodeClusterTyrePressureKpa(2.7f, 1));
+        assertEquals(275, BydDataCollector.decodeClusterTyrePressureKpa(275f, 3));
+        assertEquals(BydVehicleData.UNAVAILABLE, BydDataCollector.decodeClusterTyrePressureKpa(0f, 2));
+        assertEquals(BydVehicleData.UNAVAILABLE, BydDataCollector.decodeClusterTyrePressureKpa(65535f, 2));
+    }
+
+    @Test
     public void normalizesDiLink5PressureUnitsAndDriveModes() {
         assertEquals(270, BydDataCollector.decodeDiLink5TyrePressureKpa(27f, 1));
         assertEquals(276, BydDataCollector.decodeDiLink5TyrePressureKpa(401f, 2));

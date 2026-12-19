@@ -12513,11 +12513,144 @@ public class BydDataCollector {
                 : BydVehicleData.UNAVAILABLE;
     }
 
+    private static final String[] LEGACY_TYRE_PRESSURE_GETTERS = {
+            "getTyrePressureLeftFront", "getTyrePressureRightFront",
+            "getTyrePressureLeftRear", "getTyrePressureRightRear"
+    };
+    private static final int INSTRUMENT_PRESSURE_UNIT_CATEGORY = 2;
+    private volatile int legacyTyrePressureUnit = 0;
+    private volatile boolean loggedLegacyPressureFallback = false;
+
+    /** Cluster display pressure unit: 1=bar, 2=psi, 3=kPa; 0 while unknown. */
+    private int legacyTyrePressureUnit() {
+        int cached = legacyTyrePressureUnit;
+        if (cached >= 1 && cached <= 3) return cached;
+        if (instrumentDevice == null) return 0;
+        int unit = 0;
+        try {
+            Object v = BydDeviceHelper.callGetter(
+                    instrumentDevice, "getUnit", INSTRUMENT_PRESSURE_UNIT_CATEGORY);
+            if (v instanceof Number) {
+                int n = ((Number) v).intValue();
+                if (n >= 1 && n <= 3) unit = n;
+            }
+        } catch (Throwable ignored) {}
+        if (unit == 0) {
+            try {
+                Object value = BydDeviceHelper.callGetEventValue(
+                        instrumentDevice, DILINK5_PRESSURE_UNIT_FEATURE_ID);
+                if (value == null) {
+                    value = BydDeviceHelper.callGet(
+                            instrumentDevice,
+                            DILINK5_PRESSURE_UNIT_FEATURE_ID,
+                            Integer.TYPE);
+                }
+                int n = BydDeviceHelper.getIntValue(value);
+                if (n >= 1 && n <= 3) unit = n;
+            } catch (Throwable ignored) {}
+        }
+        if (unit != 0) legacyTyrePressureUnit = unit;
+        return unit;
+    }
+
+    /**
+     * Legacy (DiLink 3/4) pressure: the area getter when present, else the instrument cluster's
+     * per-wheel getter (pressure and temperature the driver actually sees), else the older
+     * per-wheel float getters exposed by some DiLink 3 firmwares.
+     */
+    private int legacyTyrePressureForWheelKpa(int idx, int unit) {
+        if (tyreDevice != null) {
+            Object p = BydDeviceHelper.callGetter(
+                    tyreDevice, "getTyrePressureValue", idx + 1);
+            if (p instanceof Number) {
+                int kpa = decodeAreaTyrePressureKpa(((Number) p).floatValue());
+                if (kpa != BydVehicleData.UNAVAILABLE) return kpa;
+            }
+        }
+        if (instrumentDevice != null) {
+            Object p = BydDeviceHelper.callGetter(
+                    instrumentDevice, "getWheelPressure", INSTRUMENT_DEVICE_SLOTS[idx]);
+            if (p instanceof Number) {
+                int kpa = decodeClusterTyrePressureKpa(((Number) p).floatValue(), unit);
+                if (kpa != BydVehicleData.UNAVAILABLE) {
+                    if (!loggedLegacyPressureFallback) {
+                        loggedLegacyPressureFallback = true;
+                        logger.info("Tyre pressure from InstrumentDevice.getWheelPressure("
+                                + INSTRUMENT_DEVICE_SLOTS[idx] + ") unit=" + unit
+                                + " raw=" + p + " -> " + kpa + " kPa");
+                    }
+                    return kpa;
+                }
+            }
+        }
+        if (tyreDevice != null && idx >= 0 && idx < LEGACY_TYRE_PRESSURE_GETTERS.length) {
+            Object p = BydDeviceHelper.callGetter(
+                    tyreDevice, LEGACY_TYRE_PRESSURE_GETTERS[idx]);
+            if (p instanceof Number) {
+                int kpa = decodeClusterTyrePressureKpa(((Number) p).floatValue(), unit);
+                if (kpa != BydVehicleData.UNAVAILABLE) {
+                    if (!loggedLegacyPressureFallback) {
+                        loggedLegacyPressureFallback = true;
+                        logger.info("Tyre pressure from "
+                                + LEGACY_TYRE_PRESSURE_GETTERS[idx] + "() unit=" + unit
+                                + " raw=" + p + " -> " + kpa + " kPa");
+                    }
+                    return kpa;
+                }
+            }
+        }
+        return BydVehicleData.UNAVAILABLE;
+    }
+
     private static int[] fourWheelValues(int[] current) {
         if (current != null && current.length >= 4) return current.clone();
         int[] values = new int[4];
         java.util.Arrays.fill(values, BydVehicleData.UNAVAILABLE);
         return values;
+    }
+
+    /** Area getter contract: whole kPa in [0, 4094]; sentinels and sleep zeros are rejected. */
+    static int decodeAreaTyrePressureKpa(float raw) {
+        if (!Float.isFinite(raw) || raw < 50f || raw >= 4095f) {
+            return BydVehicleData.UNAVAILABLE;
+        }
+        int kpa = Math.round(raw);
+        return kpa >= 50 && kpa <= 700 ? kpa : BydVehicleData.UNAVAILABLE;
+    }
+
+    /**
+     * Cluster-unit pressure (InstrumentDevice.getWheelPressure and the DiLink 3 per-wheel float
+     * getters): bar/psi are reported in tenths of the display unit, kPa whole (or tenths on some
+     * firmwares). Unit codes are 1=bar, 2=psi, 3=kPa; 0 = unknown.
+     */
+    static int decodeClusterTyrePressureKpa(float raw, int unit) {
+        if (!Float.isFinite(raw) || raw <= 0f || raw >= 4095f) {
+            return BydVehicleData.UNAVAILABLE;
+        }
+        double kpa = Double.NaN;
+        switch (unit) {
+            case 1: // bar
+                if (raw >= 1.2f && raw <= 4.5f) kpa = raw * 100.0;      // whole bar
+                else if (raw >= 12f && raw <= 45f) kpa = raw * 10.0;    // tenths of bar
+                break;
+            case 2: // psi
+                if (raw >= 15f && raw <= 60f) kpa = raw * 6.89476;      // whole psi
+                else if (raw >= 150f && raw <= 600f) kpa = raw * 0.689476; // tenths of psi
+                break;
+            case 3: // kPa
+                if (raw >= 50f && raw <= 700f) kpa = raw;
+                else if (raw > 700f && raw <= 4500f) kpa = raw / 10.0;
+                break;
+            default:
+                if (raw >= 100f && raw <= 450f) kpa = raw;
+                else if (raw >= 1.2f && raw <= 4.5f) kpa = raw * 100.0;
+                else if (raw >= 12f && raw <= 45f) kpa = raw * 10.0;
+                break;
+        }
+        if (!Double.isFinite(kpa) || kpa < 50.0 || kpa > 700.0) {
+            return BydVehicleData.UNAVAILABLE;
+        }
+        return (int) Math.round(kpa);
     }
 
     static void clearDiLink5TyreSnapshot(BydVehicleData.Builder b) {
@@ -12571,12 +12704,15 @@ public class BydDataCollector {
             if (isDiLink5Vehicle()) {
                 resetDiLink5TyreFreshness();
                 clearDiLink5TyreSnapshot(b);
+                return;
             }
-            return;
+            // Legacy firmwares may expose TPMS only through InstrumentDevice.
+            if (instrumentDevice == null) return;
         }
         try {
             boolean dilink5 = isDiLink5Vehicle();
             if (dilink5) refreshDiLink5PressureUnit();
+            int legacyUnit = dilink5 ? 0 : legacyTyrePressureUnit();
             long nowElapsed = dilink5 ? SystemClock.elapsedRealtime() : 0L;
             boolean adapterReady = !dilink5
                     || BydDeviceHelper.isDiLink5AdapterReady(
@@ -12607,10 +12743,8 @@ public class BydDataCollector {
                             pressures[i], pressure, nowElapsed,
                             diLink5TyrePressureAt.get(i));
                 } else {
-                    Object p = BydDeviceHelper.callGetter(
-                            tyreDevice, "getTyrePressureValue", i + 1);
-                    pressures[i] =
-                            (p instanceof Number) ? ((Number) p).intValue() : -1;
+                    int kpa = legacyTyrePressureForWheelKpa(i, legacyUnit);
+                    pressures[i] = kpa == BydVehicleData.UNAVAILABLE ? -1 : kpa;
                 }
                 Object s = !dilink5 || adapterReady
                         ? BydDeviceHelper.callGetter(
@@ -12806,6 +12940,9 @@ public class BydDataCollector {
     };
     private volatile boolean loggedTyreSlot0 = false;
     private volatile boolean loggedInstrumentTyreTemp = false;
+    // True once InstrumentDevice has produced a real per-wheel temperature: the tyre device's
+    // "battery value" callback is sensor battery voltage on some firmwares and must not overwrite it.
+    private volatile boolean instrumentTyreTempSeen = false;
     // Per-wheel one-shot log. We surface the FIRST onTyreBatteryValueChanged
     // arrival for each wheel at info level so it's obvious from a single log
     // pull whether the BYD HAL is delivering temperature events at all on
@@ -13206,15 +13343,14 @@ public class BydDataCollector {
     private static final int[] TYRE_DEVICE_SLOTS       = {1, 2, 3, 4}; // identity
     private static final int[] INSTRUMENT_DEVICE_SLOTS = {3, 1, 4, 2}; // FL=slot3, FR=slot1, RL=slot4, RR=slot2
     private static final TyreTempCandidate[] TYRE_TEMP_CANDIDATES = {
-            // Instrument-side first: confirmed to return real per-corner °C
-            // on firmwares where every tyreDevice candidate returns null.
+            // Instrument-side first: real per-corner degrees. TyreDevice itself only exposes
+            // the coarse temperature STATE, and getTyreBatteryValue is sensor battery voltage
+            // (0-40) on the standard SDK, not a temperature.
             new TyreTempCandidate(DEV_INSTRUMENT, "getWheelTemperature",     INSTRUMENT_DEVICE_SLOTS),
-            // tyreDevice fallbacks — order preserves prior behaviour.
-            new TyreTempCandidate(DEV_TYRE,       "getTyreBatteryValue",      TYRE_DEVICE_SLOTS),
             new TyreTempCandidate(DEV_TYRE,       "getTyreTemperatureValue",  TYRE_DEVICE_SLOTS),
             new TyreTempCandidate(DEV_TYRE,       "getTyreTemperature",       TYRE_DEVICE_SLOTS),
-            new TyreTempCandidate(DEV_TYRE,       "getTyreTemperatureState",  TYRE_DEVICE_SLOTS),
     };
+    private volatile boolean loggedLegacyInstrumentTyreTempPoll = false;
     // null = not resolved yet (first cycle still running),
     // != null and != NO_TYRE_TEMP_GETTER = the resolved Method,
     // == NO_TYRE_TEMP_GETTER sentinel = no candidate exists on this firmware.
@@ -13325,6 +13461,14 @@ public class BydDataCollector {
         }
         // Valid reading — reset the out-of-range counter
         tyreTempOutOfRangeCount = 0;
+        if (cand.deviceKind == DEV_INSTRUMENT) {
+            instrumentTyreTempSeen = true;
+            if (!loggedLegacyInstrumentTyreTempPoll) {
+                loggedLegacyInstrumentTyreTempPoll = true;
+                logger.info("Tyre temp: using InstrumentDevice." + method.getName()
+                        + "(int) for per-wheel temperatures");
+            }
+        }
 
         int tempC = (int) Math.round(v);
         synchronized (tyreTemperatureCache) {
@@ -13500,6 +13644,7 @@ public class BydDataCollector {
                     return;
                 }
                 int tempCi = (int) Math.round(tempC);
+                instrumentTyreTempSeen = true;
                 synchronized (tyreTemperatureCache) {
                     tyreTemperatureCache[idx] = tempCi;
                 }
@@ -13559,6 +13704,9 @@ public class BydDataCollector {
                 // battery callback is a different signal and must not replace
                 // a real temperature with a battery reading.
                 if (isDiLink5Vehicle()) return;
+                // Standard SDK: this callback is sensor battery voltage (0-40). Only fall back
+                // to it as temperature on firmwares where InstrumentDevice has no temp getter.
+                if (instrumentTyreTempSeen) return;
                 int wheel = ((Number) args[0]).intValue();
                 double value = ((Number) args[1]).doubleValue();
                 if (wheel == 0) {
@@ -14298,6 +14446,7 @@ public class BydDataCollector {
                     }
                 }
                 if (anyValid) {
+                    instrumentTyreTempSeen = true;
                     // Map: index 0=LF, 1=RF, 2=LB(RL), 3=RB(RR)
                     synchronized (tyreTemperatureCache) {
                         if (tempResults[0] != Integer.MIN_VALUE) tyreTemperatureCache[0] = tempResults[0];
