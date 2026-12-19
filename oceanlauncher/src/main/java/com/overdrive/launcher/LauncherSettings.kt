@@ -600,6 +600,7 @@ data class LookConfig(
     val nightDarken: Boolean = true,
     val reduceMotion: Boolean = false,
     val liveCar: Boolean = true,
+    val car3dMax: Boolean = true,
     val weatherSkyDriving: Boolean = true,
     val driveDim: Float = 0.35f,
     val idleFade: String = "10s",
@@ -716,6 +717,7 @@ class LauncherPrefs(context: Context) {
             nightDarken = shell.getBoolean("night_darken", true),
             reduceMotion = shell.getBoolean("reduce_motion", false),
             liveCar = shell.getBoolean("live_car", true),
+            car3dMax = shell.getBoolean("car3d_max", true),
             weatherSkyDriving = shell.getBoolean("weather_sky_driving", true),
             driveDim = shell.getFloat("drive_dim", 0.35f).coerceIn(0f, 0.6f),
             idleFade = if (idle == "off" || idle == "30s") idle else "10s",
@@ -751,6 +753,7 @@ class LauncherPrefs(context: Context) {
             .putBoolean("night_darken", c.nightDarken)
             .putBoolean("reduce_motion", c.reduceMotion)
             .putBoolean("live_car", c.liveCar)
+            .putBoolean("car3d_max", c.car3dMax)
             .putBoolean("weather_sky_driving", c.weatherSkyDriving)
             .putFloat("drive_dim", c.driveDim)
             .putString("idle_fade", c.idleFade)

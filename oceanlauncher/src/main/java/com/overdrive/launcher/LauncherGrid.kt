@@ -45,6 +45,7 @@ class CarHeroView(context: Context) : FrameLayout(context) {
     private var modelId = "seal"
     private var colorHex = "#E8E8EC"
     private var liveAnimations = true
+    private var maxQuality = true
     private var transparent = true
     private val lockChip: TextView
     private val mirrorChip: TextView
@@ -168,6 +169,7 @@ class CarHeroView(context: Context) : FrameLayout(context) {
         handler.removeCallbacks(timeout)
         web.visibility = View.VISIBLE
         fallback.visibility = View.GONE
+        pushQuality()
         pushTheme(forceModel = true)
         pushMode()
         pushDrive()
@@ -187,6 +189,11 @@ class CarHeroView(context: Context) : FrameLayout(context) {
     }
 
     private fun colorHex(argb: Int): String = String.format(Locale.US, "#%06X", argb and 0xFFFFFF)
+
+    private fun pushQuality() {
+        if (!webReady) return
+        eval("window.setQuality(${if (maxQuality) "true" else "false"});")
+    }
 
     private fun pushTheme(forceModel: Boolean) {
         if (!webReady) return
@@ -245,22 +252,25 @@ class CarHeroView(context: Context) : FrameLayout(context) {
         eval(js)
     }
 
-    fun setLook(look: ResolvedLook, animations: Boolean) {
+    fun setLook(look: ResolvedLook, animations: Boolean, maxQuality: Boolean = true) {
         val nowTransparent = look.glassLook != com.overdrive.app.overlay.glass.GlassThemeSpec.Look.CLEAR
         val p = toDashPalette(look)
-        val key = "${if (animations) 1 else 0}|$nowTransparent|$p"
+        val key = "${if (animations) 1 else 0}|${if (maxQuality) 1 else 0}|$nowTransparent|$p"
         if (key == lastLookKey) {
             this.look = look
             return
         }
         lastLookKey = key
+        val qualityChanged = this.maxQuality != maxQuality
         this.look = look
         this.liveAnimations = animations
+        this.maxQuality = maxQuality
         this.transparent = nowTransparent
         palette = p
         fallback.setPalette(p)
         applyChipColors(look)
         if (webReady) {
+            if (qualityChanged) pushQuality()
             pushTheme(forceModel = false)
             val bg = if (transparent) Color.TRANSPARENT else look.bgTop
             web.setBackgroundColor(bg)
@@ -466,6 +476,7 @@ class LauncherGridView(
     var onEditMove: ((Placement, Cells) -> Unit)? = null
     var onEditTouch: (() -> Unit)? = null
     var liveAnimations: Boolean = true
+    var maxQuality: Boolean = true
     var longPressEdit: Boolean = true
 
     fun childViews(): Map<String, View> = views
@@ -586,7 +597,7 @@ class LauncherGridView(
         val p = look ?: return
         for ((id, v) in views) {
             when (v) {
-                is CarHeroView -> v.setLook(p, liveAnimations)
+                is CarHeroView -> v.setLook(p, liveAnimations, maxQuality)
                 is HomePaneView -> v.setPalette(p)
                 is GlassCardView -> {
                     val placement = layoutModel.find(id)
@@ -613,7 +624,7 @@ class LauncherGridView(
         val look = look
         val v: View = when {
             p.isHero -> (heroFactory?.invoke() ?: TextView(context).apply { text = "Carro" }).also {
-                if (it is CarHeroView && look != null) it.setLook(look, liveAnimations)
+                if (it is CarHeroView && look != null) it.setLook(look, liveAnimations, maxQuality)
             }
             p.isPane -> (paneFactory?.invoke(p) ?: HomePaneView(context)).also {
                 if (it is HomePaneView && look != null) it.setPalette(look)

@@ -484,6 +484,9 @@ class CustomiseOverlay(
         body.addView(SwitchRow(context, "Animações do carro ao vivo", "Portas, porta-malas, capô, vidros (em passos de 5%), luzes, setas, teto solar e carregamento. Desligue para uma imagem parada que economiza recursos.", cfg.liveCar, look) { on ->
             applyConfig({ it.copy(liveCar = on) })
         })
+        body.addView(SwitchRow(context, "Carro 3D em qualidade máxima", "Resolução nativa da tela, texturas mais nítidas, ambiente e reflexos em alta resolução e animação a 60 fps. Desligue se a central ficar lenta.", cfg.car3dMax, look) { on ->
+            applyConfig({ it.copy(car3dMax = on) })
+        })
         body.addView(context.textView("Nível de detalhe do carro na Home: Foco mostra tudo; Studio e Minimal mostram aberturas e luzes de lado; Clear mostra porta-malas, lanternas e setas.", 11.5f, look.textMuted).apply {
             setPadding(0, context.dp(10), 0, 0)
         })
@@ -836,6 +839,9 @@ class CustomiseOverlay(
         })
         body.addView(SwitchRow(context, "Animações do carro ao vivo", "Imagem viva do carro na Home; desligado mostra uma imagem parada", cfg.liveCar, look) { on ->
             applyConfig({ it.copy(liveCar = on) })
+        })
+        body.addView(SwitchRow(context, "Carro 3D em qualidade máxima", "Resolução nativa, texturas e reflexos em alta resolução e animação a 60 fps; pode pesar mais na central", cfg.car3dMax, look) { on ->
+            applyConfig({ it.copy(car3dMax = on) })
         })
         body.addView(SwitchRow(context, "Céu do clima em movimento ao dirigir", "O céu do cartão de clima continua se movendo devagar ao dirigir", cfg.weatherSkyDriving, look) { on ->
             applyConfig({ it.copy(weatherSkyDriving = on) })

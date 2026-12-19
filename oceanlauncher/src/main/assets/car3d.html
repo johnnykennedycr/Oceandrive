@@ -54,6 +54,12 @@
   var steerTarget = 0;
   var lastT = 0;
   var looping = false;
+  var maxQuality = true;
+
+  function qualityDpr() {
+    var raw = Math.max(1, window.devicePixelRatio || 1);
+    return maxQuality ? Math.min(3, raw) : Math.min(1.25, raw);
+  }
 
   function drawDriveRoad(c, w, h) {
     // Rear chase view: a road running from the horizon down under the car, lane dashes scroll with speed/gear.
@@ -110,7 +116,7 @@
   }
 
   function drawRoad() {
-    var dpr = Math.min(window.devicePixelRatio || 1, 1.25);
+    var dpr = qualityDpr();
     var w = wrap.clientWidth || 320;
     var h = wrap.clientHeight || 420;
     var rw = Math.max(1, Math.floor(w * dpr));
@@ -228,7 +234,8 @@
     }
   }
 
-  var renderer, scene, camera, carPivot, modelGroup, modelLoaded = false;
+  var renderer, scene, camera, carPivot, modelGroup, modelRoot = null, modelLoaded = false;
+  var envTexture = null;
   var lastW = 0, lastH = 0, pivotH = 0, carW = 0.48, carH = 0.397, carL = 0.98;
   var heave = 0, heaveVel = 0, pitch = 0, pitchVel = 0, roll = 0, nextBump = 0;
   var sprites = {};
@@ -302,17 +309,19 @@
   }
 
   function makeGlowTexture() {
+    var size = maxQuality ? 256 : 128;
+    var half = size / 2;
     var cv = document.createElement('canvas');
-    cv.width = 128; cv.height = 128;
+    cv.width = size; cv.height = size;
     var ctx = cv.getContext('2d');
-    var gr = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+    var gr = ctx.createRadialGradient(half, half, 0, half, half, half);
     gr.addColorStop(0, 'rgba(255,255,255,1)');
     gr.addColorStop(0.18, 'rgba(255,255,255,0.82)');
     gr.addColorStop(0.42, 'rgba(255,255,255,0.36)');
     gr.addColorStop(0.72, 'rgba(255,255,255,0.09)');
     gr.addColorStop(1, 'rgba(255,255,255,0)');
     ctx.fillStyle = gr;
-    ctx.fillRect(0, 0, 128, 128);
+    ctx.fillRect(0, 0, size, size);
     var tex = new THREE.CanvasTexture(cv);
     tex.minFilter = THREE.LinearFilter;
     tex.magFilter = THREE.LinearFilter;
@@ -321,10 +330,12 @@
 
   function makeEnvironment(renderer) {
     // Smooth studio environment: large softboxes and a cool floor bounce give the paint clean, crisp reflections.
+    var ew = maxQuality ? 1024 : 512;
+    var eh = maxQuality ? 512 : 256;
     var cv = document.createElement('canvas');
-    cv.width = 512; cv.height = 256;
+    cv.width = ew; cv.height = eh;
     var ctx = cv.getContext('2d');
-    ctx.scale(0.5, 0.5);
+    ctx.scale(ew / 1024, eh / 512);
     var g = ctx.createLinearGradient(0, 0, 0, 512);
     g.addColorStop(0, '#dbe6f2');
     g.addColorStop(0.34, '#a9bbcc');
@@ -456,7 +467,10 @@
     var h = wrap.clientHeight || 420;
     if (w === lastW && h === lastH) return;
     lastW = w; lastH = h;
-    if (renderer) renderer.setSize(w, h, false);
+    if (renderer) {
+      renderer.setPixelRatio(qualityDpr());
+      renderer.setSize(w, h, false);
+    }
     fitCamera();
     if (modelLoaded) renderer.render(scene, camera);
   }
@@ -487,6 +501,11 @@
 
   function frameGapMs() {
     var speed = Math.max(0, drive.speed || 0);
+    if (maxQuality) {
+      if (speed > 0.4 || Math.abs(steerTarget - steer) > 0.004) return 16;
+      if (drive.charging) return 50;
+      return 33;
+    }
     if (speed > 0.4 || Math.abs(steerTarget - steer) > 0.004) return 33;
     if (drive.charging) return 96;
     return 50;
@@ -570,6 +589,66 @@
     requestAnimationFrame(tick);
   }
 
+  function modelAnisotropy(maxAniso) {
+    var cap = maxAniso || 1;
+    return maxQuality ? cap : Math.min(8, cap);
+  }
+
+  function applyMaterialQuality(material, aniso) {
+    if (!material) return;
+    var mats = Array.isArray(material) ? material : [material];
+    for (var mi = 0; mi < mats.length; mi++) {
+      var m = mats[mi];
+      // Keep the standard PBR material: clearcoat/physical shading is too expensive on the head unit GPU.
+      m.envMapIntensity = maxQuality ? 1.55 : 1.42;
+      if (m.normalScale && !m.userData.odNormalScaled) {
+        m.normalScale.multiplyScalar(1.05);
+        m.userData.odNormalScaled = true;
+      }
+      m.needsUpdate = true;
+      var maps = [m.map, m.normalMap, m.roughnessMap, m.metalnessMap, m.aoMap, m.emissiveMap];
+      for (var k = 0; k < maps.length; k++) {
+        if (maps[k]) {
+          maps[k].anisotropy = aniso;
+          maps[k].needsUpdate = true;
+        }
+      }
+    }
+  }
+
+  function applyQuality() {
+    if (!renderer) return;
+    renderer.setPixelRatio(qualityDpr());
+    var w = wrap.clientWidth || 320;
+    var h = wrap.clientHeight || 420;
+    renderer.setSize(w, h, false);
+    var maxAniso = renderer.capabilities && renderer.capabilities.getMaxAnisotropy ? renderer.capabilities.getMaxAnisotropy() : 1;
+    var aniso = modelAnisotropy(maxAniso);
+    if (modelRoot) {
+      modelRoot.traverse(function (n) {
+        if (n.isMesh) applyMaterialQuality(n.material, aniso);
+      });
+    }
+    if (scene) {
+      try {
+        var nextEnv = makeEnvironment(renderer);
+        if (envTexture && envTexture.dispose) envTexture.dispose();
+        envTexture = nextEnv;
+        scene.environment = envTexture;
+      } catch (e) {}
+    }
+    drawRoad();
+    if (modelLoaded) renderer.render(scene, camera);
+    if (!looping) wake();
+  }
+
+  window.setQuality = function (on) {
+    var next = on !== false;
+    if (next === maxQuality) return;
+    maxQuality = next;
+    applyQuality();
+  };
+
   function initScene() {
     try {
       renderer = new THREE.WebGLRenderer({
@@ -584,7 +663,7 @@
       notifyFailed('webgl unavailable');
       return false;
     }
-    renderer.setPixelRatio(Math.min(1.25, Math.max(1, window.devicePixelRatio || 1)));
+    renderer.setPixelRatio(qualityDpr());
     renderer.setClearColor(0x000000, 0);
     if (renderer.outputEncoding !== undefined) renderer.outputEncoding = THREE.sRGBEncoding;
     if (renderer.toneMapping !== undefined) {
@@ -593,7 +672,8 @@
     }
     scene = new THREE.Scene();
     try {
-      scene.environment = makeEnvironment(renderer);
+      envTexture = makeEnvironment(renderer);
+      scene.environment = envTexture;
     } catch (e) {}
     camera = new THREE.PerspectiveCamera(28, 1, 0.02, 40);
     scene.add(new THREE.HemisphereLight(0xf2f7ff, 0x1c232a, 0.56));
@@ -634,27 +714,12 @@
         model.position.z -= center.z;
         model.position.y -= box.min.y;
         var maxAniso = renderer.capabilities && renderer.capabilities.getMaxAnisotropy ? renderer.capabilities.getMaxAnisotropy() : 1;
-        var aniso = Math.min(8, maxAniso || 1);
+        var aniso = modelAnisotropy(maxAniso);
+        modelRoot = model;
         model.traverse(function (n) {
           if (n.isMesh) {
             n.frustumCulled = false;
-            if (n.material) {
-              var mats = Array.isArray(n.material) ? n.material : [n.material];
-              for (var mi = 0; mi < mats.length; mi++) {
-                var m = mats[mi];
-                // Keep the standard PBR material: clearcoat/physical shading is too expensive on the head unit GPU.
-                m.envMapIntensity = 1.42;
-                if (m.normalScale) m.normalScale.multiplyScalar(1.05);
-                m.needsUpdate = true;
-                var maps = [m.map, m.normalMap, m.roughnessMap, m.metalnessMap, m.aoMap, m.emissiveMap];
-                for (var k = 0; k < maps.length; k++) {
-                  if (maps[k]) {
-                    maps[k].anisotropy = aniso;
-                    maps[k].needsUpdate = true;
-                  }
-                }
-              }
-            }
+            applyMaterialQuality(n.material, aniso);
           }
         });
         carPivot.position.y = pivotH;
