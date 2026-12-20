@@ -443,9 +443,9 @@ object SystemBarPainter {
      * Top band over BYD's status bar on every app, in the owner's layout: on the left the AI
      * assistant (robot), a larger clock with the date below and the current place
      * (neighbourhood, city); in the centre tabs for the open apps, most recent first, the
-     * foreground one highlighted; on the right Wi-Fi and 4G toggles, outside and cabin
-     * temperatures, and battery with the personalised range. Home status chips (recording,
-     * mic, trip) ride after the place and are dropped first when space runs out, then the
+     * foreground one highlighted; on the right Wi-Fi and 4G toggles, the outside
+     * temperature, and battery with the personalised range. Home status chips (trip)
+     * ride after the place and are dropped first when space runs out, then the
      * place and the app tabs shrink; the left and right clusters always stay. A downward
      * swipe is handled by the controller (pull-down).
      */
@@ -528,7 +528,11 @@ object SystemBarPainter {
             "top:clock", 5, dateText, look.textMuted, 9.5f * s) { actions.openEditor() })
 
         // Place is the daemon's reverse-geocode cache label: "district, city" when both resolve.
-        val place = (summary?.optJSONObject("env")?.optString("place")?.takeIf { it.isNotBlank() })
+        // The daemon writes JSON null while unresolved, and optString renders that as the
+        // literal text "null", so guard on isNull (and the literal, for older payloads).
+        val env = summary?.optJSONObject("env")
+        val place = if (env == null || env.isNull("place")) null
+            else env.optString("place").takeIf { it.isNotBlank() && it != "null" }
         if (place != null) {
             val shortPlace = if (place.length > 30) place.take(29) + "\u2026" else place
             itemsLeft.add(Item(shortPlace, look.textMuted, false, 12.0f * s, null,
@@ -538,6 +542,9 @@ object SystemBarPainter {
         if (homeStatus.size() > 0) {
             for (i in 0 until homeStatus.size()) {
                 val kind = homeStatus.kind(i)
+                // Recording/mic chips stay off the top band by the owner's choice.
+                if (kind == HomeStatus.KIND_REC || kind == HomeStatus.KIND_CLIP ||
+                    kind == HomeStatus.KIND_MIC) continue
                 val tone = homeStatus.tone(i)
                 val color = when (tone) {
                     HomeStatus.TONE_LIVE -> 0xFF45D483.toInt()
@@ -557,7 +564,7 @@ object SystemBarPainter {
             }
         }
 
-        // Right cluster, left to right: Wi-Fi, 4G, outside temp, cabin temp, battery/range.
+        // Right cluster, left to right: Wi-Fi, 4G, outside temp, battery/range.
         val liveTone = 0xFF45D483.toInt()
         val wifiColor = if (wifiOn) liveTone else look.textMuted
         val wifiBg = if (wifiOn) LookResolver.withAlpha(liveTone, 0.22f) else LookResolver.chipFill(look, 0.35f)
@@ -575,12 +582,6 @@ object SystemBarPainter {
             itemsRight.add(Item(String.format(Locale.US, "Ext %.0f\u00B0", outside), look.textMuted, false,
                 11.5f * s, null, "top:temp_out", 4) { actions.openPage("weather") })
         }
-        val cabin = snap?.cabinTempC?.takeIf { !it.isNaN() }
-        if (cabin != null) {
-            itemsRight.add(Item(String.format(Locale.US, "Int %.0f\u00B0", cabin), look.textMuted, false,
-                11.5f * s, null, "top:temp_in", 4) { actions.openPage("vehicle") })
-        }
-
         val soc = snap?.socPct?.takeIf { !it.isNaN() }?.roundToInt()
             ?: summary?.optJSONObject("range")?.optDouble("socPct", Double.NaN)?.takeIf { it.isFinite() }?.roundToInt()
         val rangeKm = calibratedRangeKm?.takeIf { it > 0 }

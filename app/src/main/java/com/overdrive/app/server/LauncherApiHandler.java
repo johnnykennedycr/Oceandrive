@@ -1051,16 +1051,21 @@ public final class LauncherApiHandler {
             } catch (Throwable ignored) {}
             o.put("condition", condition);
 
-            // place: reverse-geocode cache (no network on this path). Null when
-            // nothing is cached for the current location.
+            // place: reverse-geocode cache label ("district, city"). Null while
+            // unresolved; on a cache miss, kick the resolver's async lookup
+            // (deduplicated and rate-limited inside) so a later poll carries
+            // the label instead of staying null until a recording resolves it.
             Object place = JSONObject.NULL;
             if (hasLoc) {
                 try {
-                    com.overdrive.app.geo.PlaceResult pr =
-                            com.overdrive.app.geo.GeocodingResolver.getInstance().resolveCachedOnly(lat, lon);
+                    com.overdrive.app.geo.GeocodingResolver resolver =
+                            com.overdrive.app.geo.GeocodingResolver.getInstance();
+                    com.overdrive.app.geo.PlaceResult pr = resolver.resolveCachedOnly(lat, lon);
                     if (pr != null) {
                         String label = pr.mediumLabel();
                         if (label != null && !label.isEmpty()) { place = label; any = true; }
+                    } else {
+                        resolver.resolveAsync(lat, lon, resolved -> {});
                     }
                 } catch (Throwable ignored) {}
             }

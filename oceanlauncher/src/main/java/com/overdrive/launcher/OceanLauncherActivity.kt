@@ -524,7 +524,19 @@ class OceanLauncherActivity : Activity(), BarHost {
     // ── data & rendering ─────────────────────────────────────────────────────────────────────────────────────
 
     private fun currentFamily(): Family = cfg.family()
-    private fun activeLayoutMode(): DriveMode = if (editMode) editLayoutMode else mode
+
+    /**
+     * The separate driving screen is gone by the owner's choice: in gear the home keeps the
+     * parked layout and other apps stay full-screen between the two bars. The internal DRIVE
+     * mode still drives live polling, dimming and idle-fade rules; only the layout (and its
+     * wallpaper/photo/hero variants) no longer switches. The driving layout remains editable
+     * in edit mode.
+     */
+    private fun activeLayoutMode(): DriveMode = when {
+        editMode -> editLayoutMode
+        mode == DriveMode.DRIVE -> DriveMode.PARK
+        else -> mode
+    }
     private fun activeLayout(): Layout = layoutStore.doc.family(currentFamily()).active.get(activeLayoutMode())
     private fun selectedPlacement(): Placement? = activeLayout().find(selectedId ?: "")
 
@@ -551,7 +563,7 @@ class OceanLauncherActivity : Activity(), BarHost {
         val isNight = carIsNight()
         val speed = s?.speedKmh?.takeIf { !it.isNaN() } ?: 0f
         val limit = s?.speedLimitKmh?.takeIf { it != VehicleSnapshot.UNKNOWN } ?: 0
-        val wallpaperPath = cfg.photoFor(mode)
+        val wallpaperPath = cfg.photoFor(activeLayoutMode())
         val wallpaperColor = if (cfg.matchWallpaper && wallpaperPath != null) {
             val cached = wallpaperColorCache
             if (cached != null && cached.first == wallpaperPath) cached.second
@@ -583,14 +595,14 @@ class OceanLauncherActivity : Activity(), BarHost {
     } ?: false
 
     private fun effectiveWallpaperKind(): WallpaperChoice {
-        val k = cfg.wallpaperFor(mode)
+        val k = cfg.wallpaperFor(activeLayoutMode())
         return if (cfg.family() == Family.CLEAR && k == WallpaperChoice.ANIMATED) WallpaperChoice.STUDIO else k
     }
 
     private fun applyBackground(l: ResolvedLook) {
         val kind = effectiveWallpaperKind()
         background.update(
-            l, kind, cfg.photoFor(mode),
+            l, kind, cfg.photoFor(activeLayoutMode()),
             dim = if (mode == DriveMode.DRIVE) cfg.driveDim else 0f,
             nightDarken = cfg.nightDarken,
             animated = kind == WallpaperChoice.ANIMATED && !ambientPaused()
@@ -612,7 +624,7 @@ class OceanLauncherActivity : Activity(), BarHost {
             append(cfg.hashCode()).append('|').append(mode).append('|').append(carIsNight()).append('|')
             append(s?.paintArgb).append('|').append(s?.ambientArgb).append('|')
             append(s?.speedLimitKmh).append('|').append(speedPart).append('|')
-            append(feed.summaryVehicleColor).append('|').append(cfg.photoFor(mode))
+            append(feed.summaryVehicleColor).append('|').append(cfg.photoFor(activeLayoutMode()))
         }.toString()
     }
 
@@ -622,7 +634,7 @@ class OceanLauncherActivity : Activity(), BarHost {
         return buildString {
             append(l.bgTop).append('|').append(l.bgBottom).append('|').append(l.accent).append('|')
             append(l.isLight).append('|').append(l.glassLook).append('|').append(kind.wire).append('|')
-            append(cfg.photoFor(mode)).append('|').append(mode).append('|').append(cfg.driveDim).append('|')
+            append(cfg.photoFor(activeLayoutMode())).append('|').append(mode).append('|').append(cfg.driveDim).append('|')
             append(cfg.nightDarken).append('|').append(animated)
         }.toString()
     }
@@ -738,8 +750,8 @@ class OceanLauncherActivity : Activity(), BarHost {
         val summary = feed.summaryObject()
         val model = feed.carModelId ?: s?.modelId
         val paint = s?.paintArgb?.takeIf { it != 0 } ?: feed.summaryVehicleColor ?: 0
-        val heroMode = when (mode) {
-            DriveMode.DRIVE -> "drive"
+        // No driving screen: the hero follows the shown layout, not the gear.
+        val heroMode = when (activeLayoutMode()) {
             DriveMode.CHARGING -> "charging"
             else -> "park"
         }
@@ -969,13 +981,12 @@ class OceanLauncherActivity : Activity(), BarHost {
         val distUnit = if (miles) "mi" else "km"
         fun dist(km: Int): Int = if (miles) (km * 0.621371f).roundToInt() else km
         // Owner layout, same as the global top band: left = AI robot, larger clock/date and
-        // place; centre = open-app tabs; right = Wi-Fi, 4G, outside/cabin temps, battery/range.
+        // place; centre = open-app tabs; right = Wi-Fi, 4G, outside temp, battery/range.
         val tabs = (application as OceanLauncherApp).systemBar.openAppTabs()
-        val cabin = s?.cabinTempC?.takeIf { !it.isNaN() }
         val now = Calendar.getInstance()
         val sig = listOf(
             now.get(Calendar.DAY_OF_MONTH), now.get(Calendar.HOUR_OF_DAY), now.get(Calendar.MINUTE),
-            soc, range, outside, cabin, place, editMode,
+            soc, range, outside, place, editMode,
             cfg.clock24, barCfg.stripHidden, isLightText(l), barCfg.topBar,
             s?.chargeState, clear, cfg.distanceUnit, homeStatus.toString(),
             radios.signature(), tabs.joinToString(",") { it.pkg + if (it.foreground) "*" else "" }
@@ -1032,7 +1043,7 @@ class OceanLauncherActivity : Activity(), BarHost {
         ).apply { marginEnd = dp(10) })
 
         // Centre: open-app tabs, most recent first, foreground highlighted. Status chips
-        // (recording/mic/trip) ride along after the tabs when present.
+        // (trip) ride along after the tabs when present; recording/mic stay off the band.
         val centre = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -1060,6 +1071,8 @@ class OceanLauncherActivity : Activity(), BarHost {
         }
         for (hi in 0 until homeStatus.size()) {
             val kind = homeStatus.kind(hi)
+            if (kind == HomeStatus.KIND_REC || kind == HomeStatus.KIND_CLIP ||
+                kind == HomeStatus.KIND_MIC) continue
             val tone = homeStatus.tone(hi)
             val color: Int = when (tone) {
                 HomeStatus.TONE_LIVE -> 0xFF45D483.toInt()
@@ -1082,7 +1095,7 @@ class OceanLauncherActivity : Activity(), BarHost {
         }
         topStrip.addView(centre, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
-        // Right: Wi-Fi, 4G, outside/cabin temperatures, battery with personalised range.
+        // Right: Wi-Fi, 4G, outside temperature, battery with personalised range.
         fun radioChip(text: String, on: Boolean, radio: String) {
             val live = 0xFF45D483.toInt()
             val fg = if (on) live else l.textMuted
@@ -1103,9 +1116,6 @@ class OceanLauncherActivity : Activity(), BarHost {
         }
         if ((barCfg.stripHidden and (1 shl 5)) == 0 && outside != null) {
             addChip(chip(String.format(Locale.US, "Ext %.0f°", outside)))
-        }
-        if (cabin != null) {
-            addChip(chip(String.format(Locale.US, "Int %.0f°", cabin)) { launchOverDrivePage("vehicle") })
         }
         if ((barCfg.stripHidden and (1 shl 0)) == 0) {
             val batText = buildString {
