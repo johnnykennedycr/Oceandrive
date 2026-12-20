@@ -56,9 +56,8 @@ class SystemBarController(
     private var barCfg: BarConfig = prefs.loadBar()
 
     // Faixa superior global efetiva: so vai ao daemon (spec.topBar) se a faixa da Home
-    // (topBar) e a preferencia propria da faixa global (topGlobal, default desligada)
-    // estiverem ligadas. Sem isso, o default antigo do topBar ligava a faixa global
-    // sozinha na atualizacao e o attach com enabled=false derrubava a barra inferior.
+    // (topBar) e a preferencia propria da faixa global (topGlobal, default ligada)
+    // estiverem ligadas. A protecao do daemon impede o attach de derrubar a barra inferior.
     private val topGlobalOn: Boolean get() = barCfg.topBar && barCfg.topGlobal
     private var rawSnapshot: VehicleSnapshot? = null
     private var snapshot: VehicleSnapshot? = null

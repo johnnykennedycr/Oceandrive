@@ -642,9 +642,9 @@ data class BarConfig(
     val fanTop: Int = 0,
     val stripHidden: Int = 0,
     // Faixa superior global (sobre todos os apps), separada da faixa da Home (topBar).
-    // Default desligado: ate a 0.7.5 ela nao existia no spec, e na 0.7.6 ligou sozinha
-    // herdando o default do topBar, derrubando a barra inferior de quem a tinha desligada.
-    val topGlobal: Boolean = false
+    // Default ligado; quem desligou no switch tem top_global=false gravado e continua
+    // desligado. A protecao do daemon impede a faixa global de derrubar a barra inferior.
+    val topGlobal: Boolean = true
 ) {
     companion object {
         val DEFAULT_NAV = listOf("back", "home", "recents", "split", "drawer")
@@ -854,7 +854,7 @@ class LauncherPrefs(context: Context) {
             seatCaps = bar.getString("seat_caps", "") ?: "",
             fanTop = bar.getInt("fan_top", 0),
             stripHidden = stripHidden,
-            topGlobal = bar.getBoolean("top_global", false)
+            topGlobal = bar.getBoolean("top_global", true)
         )
     }
 
