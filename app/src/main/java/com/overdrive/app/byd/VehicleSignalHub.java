@@ -15,9 +15,11 @@ import java.util.function.LongSupplier;
  *
  * <p>On-change trust. The car pushes these signals when they change, on BydEvents, as feature events on
  * the daemon's generic listeners. While a signal is trusted, its newest sample (pushed or read) stands
- * for the car's value for up to {@link #PUSH_HOLD_MS} whatever a poller's own maxAgeMs, and past that
- * one live read confirms it: a car standing still is read about once a second, not at each poller's
- * rate. A signal is trusted
+ * for the car's value for up to its hold ({@link #holdMs}) whatever a poller's own maxAgeMs, and past
+ * that one live read confirms it: a car standing still is read about once a second, not at each
+ * poller's rate. Discrete signals a driver flips by hand (brake, turn, stop lamp, beams, fogs) hold
+ * only {@link #DISCRETE_HOLD_MS}: a missed or late push there showed as seconds of delay on the
+ * launcher's car, so their pollers confirm at their own rate instead. A signal is trusted
  * <ul>
  *   <li>from the start when a change it missed costs at most one late value ({@link #trustedFromStart}:
  *   the speed, the fogs, the reversing lamp, the DRL);</li>
@@ -26,7 +28,7 @@ import java.util.function.LongSupplier;
  *   unseen if the car pushed nothing);</li>
  *   <li>never for the power and the gear (no pushes).</li>
  * </ul>
- * A live read taken at least {@link #PUSH_HOLD_MS} after the sample before it that disagrees with it
+ * A live read taken at least the signal's hold after the sample before it that disagrees with it
  * means a change went unpushed: that signal is polled at each poller's own rate until its next push.
  * Nothing is trusted while the SDK's queue runs later than {@link #MAX_PUSH_DELAY_MS} (pushes are old
  * when they land; a push is stamped as observed when it was queued). When the queue is dropped
@@ -55,6 +57,8 @@ final class VehicleSignalHub {
 
     /** How long a sample stands for the car's value without another push or a confirming read. */
     static final long PUSH_HOLD_MS = 1_000L;
+    /** The same, for discrete hand-flipped signals (see the class doc): short, so a late push cannot hide a press. */
+    static final long DISCRETE_HOLD_MS = 200L;
     /** An SDK queue later than this makes pushes too old to stand for the car's values. */
     static final long MAX_PUSH_DELAY_MS = 250L;
     /** The summary's window. */
@@ -72,6 +76,14 @@ final class VehicleSignalHub {
             WITH_DEVICE, WITH_DEVICE, FROM_START, FROM_START, FROM_START, FROM_START};
     private static final int[] DEVICE_OF = {SPEED_DEVICE, SPEED_DEVICE, -1, -1, LIGHT_DEVICE, LIGHT_DEVICE,
             LIGHT_DEVICE, LIGHT_DEVICE, LIGHT_DEVICE, LIGHT_DEVICE, LIGHT_DEVICE, LIGHT_DEVICE};
+    /** Each signal's hold: discrete hand-flipped signals confirm quickly, the rest stand for a second. */
+    private static final long[] HOLD_MS = {PUSH_HOLD_MS, DISCRETE_HOLD_MS, PUSH_HOLD_MS, PUSH_HOLD_MS,
+            DISCRETE_HOLD_MS, DISCRETE_HOLD_MS, DISCRETE_HOLD_MS, DISCRETE_HOLD_MS, DISCRETE_HOLD_MS,
+            DISCRETE_HOLD_MS, PUSH_HOLD_MS, PUSH_HOLD_MS};
+
+    static long holdMs(int signal) {
+        return HOLD_MS[signal];
+    }
 
     private static final class Sample {
         final double value;
@@ -127,7 +139,7 @@ final class VehicleSignalHub {
         reads.incrementAndGet(signal);
         Sample previous = store(signal, new Sample(value, unit, observedAtMs));
         if (previous != null && TRUST[signal] != NEVER
-                && observedAtMs - previous.observedAtMs >= PUSH_HOLD_MS
+                && observedAtMs - previous.observedAtMs >= holdMs(signal)
                 && (Double.compare(previous.unit, unit) != 0 || Double.compare(previous.value, value) != 0)) {
             // The car changed and no push said so: back to the pollers' own reads until its next push.
             revoked.set(signal, 1);
@@ -163,7 +175,7 @@ final class VehicleSignalHub {
         for (int d = 0; d < DEVICES; d++) deviceDelivers.set(d, 0);
     }
 
-    /** Whether [signal]'s samples stand for the car's for {@link #PUSH_HOLD_MS} now. */
+    /** Whether [signal]'s samples stand for the car's for its hold now. */
     boolean pushFed(int signal) {
         if (TRUST[signal] == NEVER || revoked.get(signal) != 0) return false;
         if (pushDelayMs.getAsLong() > MAX_PUSH_DELAY_MS) return false;
@@ -173,12 +185,12 @@ final class VehicleSignalHub {
 
     /**
      * The shared reading, or NaN when there is none in this unit at most maxAgeMs old, or at most
-     * {@link #PUSH_HOLD_MS} old while the signal is trusted.
+     * the signal's hold old while the signal is trusted.
      */
     double fresh(int signal, double unit, long maxAgeMs) {
         Sample s = slots.get(signal);
         if (s == null || Double.compare(s.unit, unit) != 0) return Double.NaN;
-        long limit = pushFed(signal) ? Math.max(maxAgeMs, PUSH_HOLD_MS) : maxAgeMs;
+        long limit = pushFed(signal) ? Math.max(maxAgeMs, holdMs(signal)) : maxAgeMs;
         long age = now() - s.observedAtMs;
         if (age < 0 || age > limit) return Double.NaN;
         served.incrementAndGet(signal);

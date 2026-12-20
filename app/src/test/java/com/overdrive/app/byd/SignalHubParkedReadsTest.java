@@ -137,8 +137,9 @@ public class SignalHubParkedReadsTest {
         assertBetween("speed", speed.speedCalls.get(), 50, 61);
         assertBetween("drl", light.drlCalls.get(), 45, 61);
         assertBetween("reverse", light.reverseCalls.get(), 45, 61);
-        // The beams still read at the sampler's rate (their device has not delivered yet), the fogs once a second.
-        assertBetween("beams and fogs", light.statusCalls.get(), 600 + 90, 600 + 122);
+        // The beams still read at the sampler's rate (their device has not delivered yet); the fogs are
+        // trusted from the start but discrete, so they confirm every other sampler read (200 ms hold).
+        assertBetween("beams and fogs", light.statusCalls.get(), 600 + 250, 600 + 350);
         // The brake, the stop lamp and the turn lamps wait for their device; the rails reader takes the sampler's.
         assertEquals("brake", 600, speed.brakeCalls.get());
         assertEquals("stop lamp", 600, light.stopCalls.get());
@@ -146,18 +147,20 @@ public class SignalHubParkedReadsTest {
     }
 
     @Test
-    public void onceTheDevicesDeliverAParkedMinuteReadsEachSignalOnceASecond() throws Exception {
+    public void onceTheDevicesDeliverAParkedMinuteReadsSlowSignalsOnceASecondAndDiscreteOnesAtTheirHold() throws Exception {
         field("initialized").set(collector, true);
         deliver("onLightsCallback", 12_345, 0);
         deliver("onSpeedCallback", 67_890, 0);
         aParkedMinute();
         assertBetween("speed", speed.speedCalls.get(), 50, 61);
-        assertBetween("brake", speed.brakeCalls.get(), 50, 61);
-        assertBetween("stop lamp", light.stopCalls.get(), 50, 61);
-        assertBetween("turn", light.turnCalls.get(), 50, 61);
-        assertBetween("beams and fogs", light.statusCalls.get(), 4 * 45, 4 * 61);
-        // From about 5,700 getter calls a minute to about 450.
-        assertTrue("light " + light.total(), light.total() < 600);
+        // Discrete hand-flipped signals hold only 200 ms, so a late push cannot hide a press for a
+        // second: they confirm a few times a second instead of once.
+        assertBetween("brake", speed.brakeCalls.get(), 200, 280);
+        assertBetween("stop lamp", light.stopCalls.get(), 200, 280);
+        assertBetween("turn", light.turnCalls.get(), 200, 280);
+        assertBetween("beams and fogs", light.statusCalls.get(), 520, 680);
+        // From about 5,700 getter calls a minute to about 1,200, most of them the discrete lamps.
+        assertTrue("light " + light.total(), light.total() < 1_400);
     }
 
     @Test

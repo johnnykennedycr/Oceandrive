@@ -34,9 +34,10 @@ import static com.overdrive.rails.VehicleSnapshot.YES;
  * everything that can block or allocate: SDK getters, databases, config and sysfs, each on its own period. A hung SDK
  * call there stalls those fields, never the feed. Nothing is guessed: a value without a source stays unknown.
  *
- * <p>The speed, brake pedal, stop lamp and turn lamps come from the collector's signal hub when it holds them fresh:
- * read by another feed within the reader's own period, or pushed or read within the last second while the hub trusts
- * the car to push their changes (VehicleSignalHub). A getter is called only when it does not.
+ * <p>The speed, brake pedal, stop lamp, turn lamps, beams and fogs come from the collector's signal hub when it holds
+ * them fresh: read by another feed within the reader's own period, or pushed or read within the signal's hold while
+ * the hub trusts the car to push their changes (VehicleSignalHub). A getter is called only when it does not. The fast
+ * fields are published as soon as they are read ({@link #publishFast}), not at the pass's end.
  */
 final class DaemonVehicleSource implements RailsHost.Source {
     static final String ADAS_OWNER = "launcherRails";
@@ -50,6 +51,8 @@ final class DaemonVehicleSource implements RailsHost.Source {
     private static final long SPEED_PARKED_MS = 1_000L;
     private static final long TURN_MS = 200L;
     private static final long TURN_HOLD_MS = 700L;
+    /** Beams and fogs through the signal hub this often, instead of the collector poll's 5 s snapshot. */
+    private static final long LAMPS_MS = 250L;
     private static final long CHARGING_MS = 1_000L;
     private static final long BODY_MS = 2_000L;
     private static final long BODY_BOOST_MS = 500L;
@@ -119,8 +122,8 @@ final class DaemonVehicleSource implements RailsHost.Source {
     private final Slow next = new Slow();
 
     // Reader-thread schedule.
-    private long speedAt, turnAt, chargingAt, bodyAt, climateAt, sentryAt, eventsAt, thermalAt, energyAt, capAt,
-            configAt, envAt;
+    private long speedAt, turnAt, lampsAt, chargingAt, bodyAt, climateAt, sentryAt, eventsAt, thermalAt, energyAt,
+            capAt, configAt, envAt;
     private long energyModeAt; // lv2-drive2
     private long powerAt; // lv2-power
     private long lightAt, displayDayNightAt;
@@ -226,6 +229,9 @@ final class DaemonVehicleSource implements RailsHost.Source {
         int brake = UNKNOWN;
         long brakeAtMs;
         int energyMode = UNKNOWN;
+        // Beams and fogs read through the signal hub on the reader thread: LAMP_* bits lit, and which are known.
+        int lampMask;
+        int lampKnown;
         // lv2-power: the drive power read live while a launcher shows it (uptime; 0 while not read)
         float livePowerKw = Float.NaN;
         long livePowerAtMs;
@@ -251,6 +257,7 @@ final class DaemonVehicleSource implements RailsHost.Source {
             thermalLevel = o.thermalLevel; socTempC = o.socTempC; frontLow = o.frontLow; frontHigh = o.frontHigh;
             rearLow = o.rearLow; rearHigh = o.rearHigh; critical = o.critical;
             brake = o.brake; brakeAtMs = o.brakeAtMs; energyMode = o.energyMode; // lv2-drive2
+            lampMask = o.lampMask; lampKnown = o.lampKnown;
             livePowerKw = o.livePowerKw; livePowerAtMs = o.livePowerAtMs; // lv2-power
             System.arraycopy(o.seatHeatFitted, 0, seatHeatFitted, 0, 2); // seatcaps
             System.arraycopy(o.seatVentFitted, 0, seatVentFitted, 0, 2);
@@ -337,6 +344,8 @@ final class DaemonVehicleSource implements RailsHost.Source {
         }
         out.lamps = lamps;
         out.lampsKnown = known;
+        hubLampMask = s.lampMask;
+        hubLampKnown = s.lampKnown;
         // Tyre limits feed the per-tyre states below.
         out.tyreLowKpa = known(s.frontLow) && known(s.rearLow) ? Math.min(s.frontLow, s.rearLow) : UNKNOWN;
         out.tyreHighKpa = known(s.frontHigh) && known(s.rearHigh) ? Math.max(s.frontHigh, s.rearHigh) : UNKNOWN;
@@ -349,6 +358,8 @@ final class DaemonVehicleSource implements RailsHost.Source {
 
     // Feed-thread copy of the tyre limits.
     private int frontLow = UNKNOWN, frontHigh = UNKNOWN, rearLow = UNKNOWN, rearHigh = UNKNOWN, critical = UNKNOWN;
+    // Feed-thread copy of the beams/fogs the reader last read through the signal hub.
+    private int hubLampMask, hubLampKnown;
     // Feed-thread copy of the live power reading while it is fresh, else NaN (lv2-power).
     private float livePowerKw = Float.NaN;
 
@@ -587,24 +598,37 @@ final class DaemonVehicleSource implements RailsHost.Source {
         }
     }
 
-    private static void sampleLamps(VehicleSnapshot out, BydVehicleData vd, boolean di5) {
+    /**
+     * Beams and fogs prefer the reader's signal-hub reads ({@link #readLamps}, every {@link #LAMPS_MS});
+     * the collector snapshot below is only the fallback for a lamp the hub has not answered yet.
+     * Hazard and DRL still come from that snapshot.
+     */
+    private void sampleLamps(VehicleSnapshot out, BydVehicleData vd, boolean di5) {
         int turnBits = VehicleSnapshot.LAMP_TURN_LEFT | VehicleSnapshot.LAMP_TURN_RIGHT;
         int lamps = out.lamps & turnBits;
         int known = out.lampsKnown & turnBits;
+        int hubBits = VehicleSnapshot.LAMP_LOW_BEAM | VehicleSnapshot.LAMP_HIGH_BEAM
+                | VehicleSnapshot.LAMP_FRONT_FOG | VehicleSnapshot.LAMP_REAR_FOG;
+        lamps |= hubLampMask & hubBits;
+        known |= hubLampKnown & hubBits;
         if (vd != null) {
-            if (!di5 || vd.isLightKnown(BydVehicleData.LIGHT_KNOWN_LOW_BEAM)) {
+            if ((known & VehicleSnapshot.LAMP_LOW_BEAM) == 0
+                    && (!di5 || vd.isLightKnown(BydVehicleData.LIGHT_KNOWN_LOW_BEAM))) {
                 known |= VehicleSnapshot.LAMP_LOW_BEAM;
                 if (vd.lowBeam) lamps |= VehicleSnapshot.LAMP_LOW_BEAM;
             }
-            if (!di5 || vd.isLightKnown(BydVehicleData.LIGHT_KNOWN_HIGH_BEAM)) {
+            if ((known & VehicleSnapshot.LAMP_HIGH_BEAM) == 0
+                    && (!di5 || vd.isLightKnown(BydVehicleData.LIGHT_KNOWN_HIGH_BEAM))) {
                 known |= VehicleSnapshot.LAMP_HIGH_BEAM;
                 if (vd.highBeam) lamps |= VehicleSnapshot.LAMP_HIGH_BEAM;
             }
-            if (!di5 || vd.isLightKnown(BydVehicleData.LIGHT_KNOWN_FRONT_FOG)) {
+            if ((known & VehicleSnapshot.LAMP_FRONT_FOG) == 0
+                    && (!di5 || vd.isLightKnown(BydVehicleData.LIGHT_KNOWN_FRONT_FOG))) {
                 known |= VehicleSnapshot.LAMP_FRONT_FOG;
                 if (vd.frontFog) lamps |= VehicleSnapshot.LAMP_FRONT_FOG;
             }
-            if (!di5 || vd.isLightKnown(BydVehicleData.LIGHT_KNOWN_REAR_FOG)) {
+            if ((known & VehicleSnapshot.LAMP_REAR_FOG) == 0
+                    && (!di5 || vd.isLightKnown(BydVehicleData.LIGHT_KNOWN_REAR_FOG))) {
                 known |= VehicleSnapshot.LAMP_REAR_FOG;
                 if (vd.rearFog) lamps |= VehicleSnapshot.LAMP_REAR_FOG;
             }
@@ -763,6 +787,7 @@ final class DaemonVehicleSource implements RailsHost.Source {
             next.speedAtMs = SystemClock.uptimeMillis();
             readBrake(collector, acc, next.speedKmh, next.speedAtMs); // lv2-drive2
             changed = true;
+            publishFast();
         }
         if (due(now, energyModeAt, ENERGY_MODE_MS)) { // lv2-drive2
             energyModeAt = now;
@@ -786,6 +811,13 @@ final class DaemonVehicleSource implements RailsHost.Source {
             turnAt = now;
             readTurn(collector, now);
             changed = true;
+            publishFast();
+        }
+        if (due(now, lampsAt, acc ? LAMPS_MS : dark ? DARK_READ_MS : SPEED_PARKED_MS)) {
+            lampsAt = now;
+            readLamps(collector);
+            changed = true;
+            publishFast();
         }
         if (due(now, chargingAt, CHARGING_MS)) {
             chargingAt = now;
@@ -873,8 +905,8 @@ final class DaemonVehicleSource implements RailsHost.Source {
     /** Forgets the reader's schedule so the next read covers every field (a feed that starts again). */
     @Override
     public void restart() {
-        speedAt = turnAt = chargingAt = bodyAt = climateAt = sentryAt = eventsAt = thermalAt = energyAt = capAt =
-                configAt = envAt = 0L;
+        speedAt = turnAt = lampsAt = chargingAt = bodyAt = climateAt = sentryAt = eventsAt = thermalAt = energyAt =
+                capAt = configAt = envAt = 0L;
         energyModeAt = 0L; // lv2-drive2
         powerAt = 0L; // lv2-power
         seatFitAt = 0L; // seatcaps
@@ -1048,6 +1080,52 @@ final class DaemonVehicleSource implements RailsHost.Source {
         if (turnRightOnAt >= 0 && now - turnRightOnAt <= TURN_HOLD_MS) mask |= 2;
         next.turnKnown = true;
         next.turnMask = mask;
+    }
+
+    /**
+     * Publishes the fast fields (speed, brake, turn, beams/fogs) as soon as they are read, instead of
+     * at the pass's end: a pass that also runs the slow body/climate/config getters used to hold a
+     * brake press back for seconds, and could age it past {@link #SPEED_MAX_AGE_MS} into UNKNOWN.
+     * Reader thread; the feed only ever sees {@code shared} under its lock, as with the full copy.
+     */
+    private void publishFast() {
+        synchronized (shared) {
+            shared.speedKmh = next.speedKmh;
+            shared.speedAtMs = next.speedAtMs;
+            shared.brake = next.brake;
+            shared.brakeAtMs = next.brakeAtMs;
+            shared.turnMask = next.turnMask;
+            shared.turnKnown = next.turnKnown;
+            shared.lampMask = next.lampMask;
+            shared.lampKnown = next.lampKnown;
+        }
+    }
+
+    /** Beams and fogs through the collector's signal hub; a lamp that does not answer stays unknown. */
+    private void readLamps(BydDataCollector collector) {
+        int mask = 0, known = 0;
+        if (collector != null) {
+            int low = lampState(() -> collector.readBeamNow(false, LAMPS_MS));
+            if (low >= 0) { known |= VehicleSnapshot.LAMP_LOW_BEAM; if (low == 1) mask |= VehicleSnapshot.LAMP_LOW_BEAM; }
+            int high = lampState(() -> collector.readBeamNow(true, LAMPS_MS));
+            if (high >= 0) { known |= VehicleSnapshot.LAMP_HIGH_BEAM; if (high == 1) mask |= VehicleSnapshot.LAMP_HIGH_BEAM; }
+            int fogF = lampState(() -> collector.readFogNow(false, LAMPS_MS));
+            if (fogF >= 0) { known |= VehicleSnapshot.LAMP_FRONT_FOG; if (fogF == 1) mask |= VehicleSnapshot.LAMP_FRONT_FOG; }
+            int fogR = lampState(() -> collector.readFogNow(true, LAMPS_MS));
+            if (fogR >= 0) { known |= VehicleSnapshot.LAMP_REAR_FOG; if (fogR == 1) mask |= VehicleSnapshot.LAMP_REAR_FOG; }
+        }
+        next.lampMask = mask;
+        next.lampKnown = known;
+    }
+
+    /** One lamp read as 1/0, or -1 when it does not answer with either. */
+    private static int lampState(java.util.function.IntSupplier read) {
+        try {
+            int v = read.getAsInt();
+            return v == 0 || v == 1 ? v : -1;
+        } catch (Throwable unavailable) {
+            return -1;
+        }
     }
 
     private void readCharging(BydVehicleData vd) {

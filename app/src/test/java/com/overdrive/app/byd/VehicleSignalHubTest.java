@@ -51,6 +51,7 @@ public class VehicleSignalHubTest {
     private static final int SPEED = VehicleSignalHub.SPEED_KMH;
     private static final int BRAKE = VehicleSignalHub.BRAKE_PERCENT;
     private static final long HOLD = VehicleSignalHub.PUSH_HOLD_MS;
+    private static final long BRAKE_HOLD = VehicleSignalHub.DISCRETE_HOLD_MS;
 
     /** A poller at [periodMs] for [ms] that reads [value] live on a miss; returns its live reads. */
     private static int poll(VehicleSignalHub hub, AtomicLong now, int signal, long periodMs, long ms,
@@ -101,7 +102,8 @@ public class VehicleSignalHubTest {
         hub.deviceEvent(VehicleSignalHub.SPEED_DEVICE, 12345);
         assertTrue(hub.pushFed(BRAKE));
         int reads = poll(hub, now, BRAKE, 100L, 60_000L, t -> 0.0);
-        assertTrue("reads " + reads, reads >= 50 && reads <= 61);
+        // Discrete: the brake confirms past its short hold (a read every 300 ms at 10 Hz), not once a second.
+        assertTrue("reads " + reads, reads >= 190 && reads <= 210);
         // The light device's events say nothing about the speed device.
         VehicleSignalHub other = new VehicleSignalHub(now::get);
         other.deviceEvent(VehicleSignalHub.LIGHT_DEVICE, 1);
@@ -127,10 +129,14 @@ public class VehicleSignalHubTest {
         VehicleSignalHub hub = new VehicleSignalHub(now::get);
         hub.push(BRAKE, 0.0, 1.0);
         assertTrue(hub.pushFed(BRAKE));
-        now.set(10_000L + HOLD);
+        now.set(10_000L + BRAKE_HOLD);
         assertEquals(0.0, hub.fresh(BRAKE, 1.0, 100L), 0.0);
-        now.set(10_000L + HOLD + 1);
+        now.set(10_000L + BRAKE_HOLD + 1);
         assertTrue("past the hold the poller reads", Double.isNaN(hub.fresh(BRAKE, 1.0, 100L)));
+        // The brake's hold is the short discrete one, well under the speed's second.
+        assertTrue(BRAKE_HOLD < HOLD);
+        assertEquals(BRAKE_HOLD, VehicleSignalHub.holdMs(BRAKE));
+        assertEquals(HOLD, VehicleSignalHub.holdMs(SPEED));
     }
 
     @Test
@@ -138,9 +144,9 @@ public class VehicleSignalHubTest {
         AtomicLong now = new AtomicLong(0L);
         VehicleSignalHub hub = new VehicleSignalHub(now::get);
         hub.push(BRAKE, 0.0, 1.0);
-        hub.offer(BRAKE, 0.0, 1.0, HOLD + 100L);
+        hub.offer(BRAKE, 0.0, 1.0, BRAKE_HOLD + 100L);
         assertTrue(hub.pushFed(BRAKE));
-        now.set(2 * HOLD);
+        now.set(BRAKE_HOLD + 100L + BRAKE_HOLD);
         assertEquals("the read restarts the hold", 0.0, hub.fresh(BRAKE, 1.0, 0L), 0.0);
     }
 

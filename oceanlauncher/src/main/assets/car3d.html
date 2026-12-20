@@ -58,7 +58,10 @@
 
   function qualityDpr() {
     var raw = Math.max(1, window.devicePixelRatio || 1);
-    return maxQuality ? Math.min(3, raw) : Math.min(1.25, raw);
+    // Max quality supersamples: head units report a low devicePixelRatio (often 1-1.25), so
+    // rendering at the raw ratio looked as soft as the economical mode. The 1.75 floor is the
+    // one the 0.7.3 renderer used; the economical mode is unchanged.
+    return maxQuality ? Math.min(3, Math.max(1.75, raw)) : Math.min(1.25, raw);
   }
 
   function drawDriveRoad(c, w, h) {
