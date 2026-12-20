@@ -663,6 +663,7 @@ class SystemBarController(
                 if (activeCallback !== this) return@post
                 barApps = copy
                 maybeRenderBar()
+                maybeRenderTop()
             }
         }
 
@@ -922,10 +923,12 @@ class SystemBarController(
             append('|').append(s?.socPct).append(',').append(s?.rangeKm).append(',').append(s?.gear).append(',')
                 .append(s?.chargeState).append(',').append(s?.outsideTempC).append(',')
                 .append(s?.climateOn).append(',').append(s?.driverTempC).append(',').append(s?.passengerTempC)
+                .append(',').append(s?.cabinTempC)
             append('|').append(env?.optString("place")).append(',').append(env?.optDouble("tempC"))
             append('|').append(range?.optDouble("socPct")).append(',').append(range?.optDouble("totalKm"))
             append('|').append(summary?.optJSONObject("charging")?.optBoolean("active"))
             append('|').append(calibratedRangeKm).append('|').append(topRadios.signature())
+            append('|').append(barApps?.foreground).append(',').append(barApps?.running?.joinToString(","))
             append('|').append(lookCfg.clock24).append(',').append(lookCfg.distanceUnit)
             val cal = Calendar.getInstance()
             append('|').append(cal.get(Calendar.DAY_OF_YEAR)).append(',')
@@ -967,7 +970,7 @@ class SystemBarController(
                     context.resources.configuration.fontScale,
                     context, lk, cfg, snapshot, summary, rightHandDrive,
                     homeStatus, is24, miles, calibratedRangeKm,
-                    topRadios.wifiOn, topRadios.mobileOn,
+                    topRadios.wifiOn, topRadios.mobileOn, openAppTabs(),
                     pressedTopKey, topHits, topActions
                 )
             }
@@ -1298,7 +1301,31 @@ class SystemBarController(
         override fun openAssistant() {
             TopBarActions.requestAssistant(context) { launchCorePage("assistant_voice") }
         }
+
+        override fun openApp(pkg: String) = launchPackageViaCore(pkg)
     }
+
+    /**
+     * Open-app tabs for the centre of the top band (global strip and Home strip): core's task
+     * watcher already reports the running packages most-recent-first and the foreground one.
+     * The launcher itself and the core app stay out; at most eight tabs.
+     */
+    fun openAppTabs(): List<TopAppTab> {
+        val ba = barApps ?: return emptyList()
+        val seen = HashSet<String>()
+        val out = ArrayList<TopAppTab>()
+        for (pkg in ba.running) {
+            if (pkg.isBlank() || pkg == context.packageName || pkg == "com.overdrive.app") continue
+            if (!seen.add(pkg)) continue
+            val (icon, label) = resolveDock("app:$pkg")
+            out.add(TopAppTab(pkg, label ?: pkg.substringAfterLast('.'), icon, pkg == ba.foreground))
+            if (out.size >= 8) break
+        }
+        return out
+    }
+
+    /** Brings an open app back to the front (Home strip tabs). */
+    fun launchOpenApp(pkg: String) = launchPackageViaCore(pkg)
 
     private fun handleNav(action: String) {
         when (action) {

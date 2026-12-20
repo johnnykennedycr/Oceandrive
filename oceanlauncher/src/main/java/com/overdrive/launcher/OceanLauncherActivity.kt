@@ -950,28 +950,11 @@ class OceanLauncherActivity : Activity(), BarHost {
         topStrip.visibility = View.VISIBLE
         val l = look ?: return
         val s = feed.lastSnapshot
-        val sum = feed.summaryObject()
-        val now = Calendar.getInstance()
-        val hour = now.get(Calendar.HOUR_OF_DAY)
-        val greeting = when (hour) {
-            in 5..11 -> "Bom dia"
-            in 12..17 -> "Boa tarde"
-            in 18..23 -> "Boa noite"
-            else -> "Boa madrugada"
-        }
         val soc = s?.socPct?.takeIf { !it.isNaN() }?.roundToInt() ?: feed.summarySocPct?.roundToInt()
         val range = feed.summaryCalibratedRangeKm
             ?: s?.rangeKm?.takeIf { it != VehicleSnapshot.UNKNOWN }
             ?: feed.summaryRangeKm?.roundToInt()
-        val gear = when {
-            s != null && s.gear != VehicleSnapshot.UNKNOWN -> when (s.gear) {
-                VehicleSnapshot.GEAR_P -> "P"; VehicleSnapshot.GEAR_R -> "R"; VehicleSnapshot.GEAR_N -> "N"
-                VehicleSnapshot.GEAR_D -> "D"; VehicleSnapshot.GEAR_S -> "S"; VehicleSnapshot.GEAR_M -> "M"; else -> "--"
-            }
-            else -> feed.summaryGear ?: "--"
-        }
         val outside = feed.envTempC ?: s?.outsideTempC?.takeIf { !it.isNaN() } ?: feed.weatherTemperature()
-        val pmIn = feed.airPmIn; val pmOut = feed.airPmOut
         val localPlace = locationLabel.takeIf { it != "--" }
         val envPlace = feed.envPlace
         val place = when {
@@ -985,70 +968,95 @@ class OceanLauncherActivity : Activity(), BarHost {
         val miles = cfg.distanceUnit == "mi"
         val distUnit = if (miles) "mi" else "km"
         fun dist(km: Int): Int = if (miles) (km * 0.621371f).roundToInt() else km
-        fun speed(kmh: Int): Int = if (miles) (kmh * 0.621371f).roundToInt() else kmh
-        val chargingTarget = feed.summaryChargingTarget
-        val eta = feed.summaryChargeEtaMin
-        val nextText = when (mode) {
-            DriveMode.CHARGING -> buildString {
-                append("Carregando")
-                if (chargingTarget != null) append(" para $chargingTarget%")
-                if (eta != null) append(" · $eta min")
-            }
-            DriveMode.DRIVE -> buildString {
-                if (s != null && s.accActive == VehicleSnapshot.YES && s.accSetKmh != VehicleSnapshot.UNKNOWN) {
-                    append("ACC ${speed(s.accSetKmh)} ${if (miles) "mph" else "km/h"}")
-                } else append("Em direção")
-                if (place != null) append(" · $place")
-            }
-            DriveMode.PARK -> if (place != null) "Estacionado em $place" else "Estacionado"
-        }
+        // Owner layout, same as the global top band: left = AI robot, larger clock/date and
+        // place; centre = open-app tabs; right = Wi-Fi, 4G, outside/cabin temps, battery/range.
+        val tabs = (application as OceanLauncherApp).systemBar.openAppTabs()
+        val cabin = s?.cabinTempC?.takeIf { !it.isNaN() }
         val sig = listOf(
-            greeting, now.get(Calendar.DAY_OF_MONTH), now.get(Calendar.HOUR_OF_DAY), now.get(Calendar.MINUTE),
-            soc, range, gear, outside, pmIn, pmOut, place, nextText, mode, editMode,
-            cfg.clock24, barCfg.stripHidden, isLightText(l), barCfg.topBar, s?.sentryArmed, s?.climateOn,
-            feed.weatherTemperature(), feed.airQuality(), locationLabel, clear, cfg.distanceUnit, homeStatus.toString(),
-            radios.signature()
+            now.get(Calendar.DAY_OF_MONTH), now.get(Calendar.HOUR_OF_DAY), now.get(Calendar.MINUTE),
+            soc, range, outside, cabin, place, editMode,
+            cfg.clock24, barCfg.stripHidden, isLightText(l), barCfg.topBar,
+            s?.chargeState, clear, cfg.distanceUnit, homeStatus.toString(),
+            radios.signature(), tabs.joinToString(",") { it.pkg + if (it.foreground) "*" else "" }
         ).joinToString("|")
         if (!force && sig == topStripSig) return
         topStripSig = sig
         topStrip.removeAllViews()
 
-        // greeting block (Clear's header has no greeting)
-        if (!clear && (barCfg.stripHidden and (1 shl 3)) == 0) {
-            val greetCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-            val hi = contextTextView(greeting, 21f, l.text, bold = true)
-            greetCol.addView(hi)
-            val date = String.format(Locale.getDefault(), "%ta %td %tb", now, now, now) + (place?.let { " · $it" } ?: "")
-            greetCol.addView(contextTextView(date, 11f, l.textMuted).apply { setPadding(0, dp(2), 0, 0) })
-            topStrip.addView(greetCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        } else {
-            topStrip.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
-        }
-
-        // quick action: edit
-        if (!editMode) {
-            val edit = contextTextView("\u270E Editar", 11f, l.text, bold = true)
-            edit.pillButton(LookResolver.chipFill(l, .9f), l.text, 14f, 10, 5, 11f, true,
-                LookResolver.withAlpha(l.text, .10f))
-            edit.setOnClickListener { enterEditMode() }
-            topStrip.addView(edit, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                marginEnd = dp(6)
-            })
-        }
         fun chip(text: String, onClick: (() -> Unit)? = null): TextView {
             val c = contextTextView(text, 11f, l.text, bold = true)
             c.pillButton(LookResolver.chipFill(l, .82f), l.text, 14f, 10, 5, 11f, true,
                 LookResolver.withAlpha(l.text, .08f))
             if (onClick != null) c.setOnClickListener { onClick() }
-            topStrip.addView(c, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                marginEnd = dp(6)
-            })
             return c
         }
-        // mode chip
-        val modeColors = mapOf(DriveMode.PARK to 0xFF45D483.toInt(), DriveMode.DRIVE to 0xFF4FA8FF.toInt(), DriveMode.CHARGING to 0xFF5DDBB6.toInt())
-        chip("\u25CF ${mode.label}", { showCustomise("layouts") }).setTextColor(modeColors[mode] ?: l.accent)
+        fun addChip(c: TextView, endMargin: Int = 6) {
+            topStrip.addView(c, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(endMargin) })
+        }
 
+        // Left: AI assistant with the robot icon.
+        val ai = contextTextView("", 11f, l.onAccent, bold = true)
+        ai.pillButton(LookResolver.withAlpha(l.accent, .90f), l.onAccent, 14f, 10, 6, 11f, true,
+            LookResolver.withAlpha(l.accent, .60f))
+        try {
+            val robot = getDrawable(R.drawable.ic_robot)?.mutate()
+            robot?.setTint(l.onAccent)
+            robot?.setBounds(0, 0, dp(22), dp(22))
+            ai.setCompoundDrawables(robot, null, null, null)
+        } catch (_: Throwable) { ai.text = "IA" }
+        ai.contentDescription = "Assistente IA"
+        ai.setOnClickListener {
+            TopBarActions.requestAssistant(this) { launchOverDrivePage("assistant_voice") }
+        }
+        addChip(ai, 10)
+
+        // Left: larger clock, date and place below.
+        val clockCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setOnClickListener { showCustomise("units") }
+        }
+        val is24 = is24h()
+        val hour12 = if (is24) now.get(Calendar.HOUR_OF_DAY) else ((now.get(Calendar.HOUR_OF_DAY) + 11) % 12 + 1)
+        val minute = String.format(Locale.US, "%02d", now.get(Calendar.MINUTE))
+        val timeText = if (is24) String.format(Locale.US, "%02d:%s", hour12, minute)
+        else String.format(Locale.US, "%d:%s %s", hour12, minute, if (now.get(Calendar.AM_PM) == Calendar.PM) "PM" else "AM")
+        clockCol.addView(contextTextView(timeText, 30f, l.text, bold = true))
+        val datePlace = String.format(Locale.getDefault(), "%ta, %td %tb", now, now, now) +
+            (place?.let { " · $it" } ?: "")
+        clockCol.addView(contextTextView(datePlace, 11.5f, l.textMuted).apply { setPadding(0, dp(2), 0, 0) })
+        topStrip.addView(clockCol, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { marginEnd = dp(10) })
+
+        // Centre: open-app tabs, most recent first, foreground highlighted. Status chips
+        // (recording/mic/trip) ride along after the tabs when present.
+        val centre = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        for (tab in tabs.take(6)) {
+            val label = if (tab.label.length > 14) tab.label.take(13) + "…" else tab.label
+            val fg = if (tab.foreground) l.text else l.textMuted
+            val bg = if (tab.foreground) LookResolver.withAlpha(l.accent, .22f) else LookResolver.chipFill(l, .82f)
+            val stroke = if (tab.foreground) LookResolver.withAlpha(l.accent, .65f)
+                else LookResolver.withAlpha(l.text, .08f)
+            val c = contextTextView(label, 11f, fg, bold = true)
+            c.pillButton(bg, fg, 14f, 10, 5, 11f, true, stroke)
+            try {
+                val icon = tab.icon?.mutate()
+                icon?.setBounds(0, 0, dp(18), dp(18))
+                c.setCompoundDrawables(icon, null, null, null)
+                c.compoundDrawablePadding = dp(5)
+            } catch (_: Throwable) {}
+            c.contentDescription = tab.label
+            val pkg = tab.pkg
+            c.setOnClickListener { (application as OceanLauncherApp).systemBar.launchOpenApp(pkg) }
+            centre.addView(c, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(6) })
+        }
         for (hi in 0 until homeStatus.size()) {
             val kind = homeStatus.kind(hi)
             val tone = homeStatus.tone(hi)
@@ -1065,49 +1073,16 @@ class OceanLauncherActivity : Activity(), BarHost {
                 HomeStatus.KIND_TRIP -> "trips"
                 else -> "dashboard"
             }
-            chip("\u25CF ${homeStatus.label(hi)}", { launchOverDrivePage(target) }).setTextColor(color)
+            val c = chip("● ${homeStatus.label(hi)}") { launchOverDrivePage(target) }
+            c.setTextColor(color)
+            centre.addView(c, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(6) })
         }
+        topStrip.addView(centre, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
-        if ((barCfg.stripHidden and (1 shl 2)) == 0) chip("Gear $gear") { launchOverDrivePage("vehicle") }
-        if ((barCfg.stripHidden and (1 shl 5)) == 0 && outside != null) chip(String.format(Locale.US, "%.0f°", outside))
-        if ((barCfg.stripHidden and (1 shl 6)) == 0 && (pmIn != null || pmOut != null)) {
-            val t = if (pmIn != null && pmOut != null) "PM2.5 $pmIn · $pmOut" else "PM2.5 ${pmIn ?: pmOut}"
-            chip(t)
-        }
-        if ((barCfg.stripHidden and (1 shl 4)) == 0) {
-            chip(if (nextText.length > 34) nextText.take(33) + "…" else nextText) { showCustomise("strip") }
-        }
-        // sentry chip
-        if (!clear) {
-            val armed = s?.sentryArmed == VehicleSnapshot.YES
-            chip(if (armed) "\u25C8 Sentry ON" else "\u25C8 Sentry") { launchOverDrivePage("sentry") }
-        }
-
-        // connections (Clear's header has none): replaced by the individual Wi-Fi / 4G buttons below.
-        // Right cluster, left to right: clock+date, Wi-Fi, 4G, battery/range, AI assistant.
-        val clockCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.END
-            setPadding(dp(8), 0, 0, 0)
-            setOnClickListener { showCustomise("units") }
-        }
-        val is24 = is24h()
-        val hour12 = if (is24) now.get(Calendar.HOUR_OF_DAY) else ((now.get(Calendar.HOUR_OF_DAY) + 11) % 12 + 1)
-        val minute = String.format(Locale.US, "%02d", now.get(Calendar.MINUTE))
-        val timeText = if (is24) String.format(Locale.US, "%02d:%s", hour12, minute)
-        else String.format(Locale.US, "%d:%s %s", hour12, minute, if (now.get(Calendar.AM_PM) == Calendar.PM) "PM" else "AM")
-        val clock = contextTextView(timeText, 24f, l.text, bold = true)
-        clock.gravity = Gravity.END
-        clockCol.addView(clock)
-        clockCol.addView(contextTextView(String.format(Locale.getDefault(), "%ta, %td %tb", now, now, now).uppercase(Locale.getDefault()), 9.5f, l.textMuted).apply {
-            letterSpacing = 0.1f
-            gravity = Gravity.END
-        })
-        topStrip.addView(clockCol, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            marginEnd = dp(8)
-        })
-
-        fun radioChip(text: String, on: Boolean, radio: String): TextView {
+        // Right: Wi-Fi, 4G, outside/cabin temperatures, battery with personalised range.
+        fun radioChip(text: String, on: Boolean, radio: String) {
             val live = 0xFF45D483.toInt()
             val fg = if (on) live else l.textMuted
             val bg = if (on) LookResolver.withAlpha(live, .20f) else LookResolver.chipFill(l, .82f)
@@ -1119,32 +1094,33 @@ class OceanLauncherActivity : Activity(), BarHost {
                 else -> if (on) "Desligar dados móveis" else "Ligar dados móveis"
             }
             c.setOnClickListener { toggleTopRadio(radio) }
-            topStrip.addView(c, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                marginEnd = dp(6)
-            })
-            return c
+            addChip(c)
         }
-
         if ((barCfg.stripHidden and (1 shl 1)) == 0) {
             radioChip("Wi-Fi", radios.wifiOn, "wifi")
             radioChip("4G", radios.mobileOn, "data")
         }
+        if ((barCfg.stripHidden and (1 shl 5)) == 0 && outside != null) {
+            addChip(chip(String.format(Locale.US, "Ext %.0f°", outside)))
+        }
+        if (cabin != null) {
+            addChip(chip(String.format(Locale.US, "Int %.0f°", cabin)) { launchOverDrivePage("vehicle") })
+        }
         if ((barCfg.stripHidden and (1 shl 0)) == 0) {
             val batText = buildString {
-                if (s != null && s.chargeState == VehicleSnapshot.CHARGE_CHARGING) append("\u26A1 ")
+                if (s != null && s.chargeState == VehicleSnapshot.CHARGE_CHARGING) append("⚡ ")
                 if (soc != null) append("$soc%") else append("--%")
                 if (range != null && range > 0) append(" · ${dist(range)} $distUnit")
             }
-            chip(batText) { launchOverDrivePage("dashboard") }
+            addChip(chip(batText) { launchOverDrivePage("dashboard") }, 0)
         }
-        val ai = contextTextView("IA", 11f, l.onAccent, bold = true)
-        ai.pillButton(LookResolver.withAlpha(l.accent, .90f), l.onAccent, 14f, 11, 5, 11f, true,
-            LookResolver.withAlpha(l.accent, .60f))
-        ai.contentDescription = "Assistente IA"
-        ai.setOnClickListener {
-            TopBarActions.requestAssistant(this) { launchOverDrivePage("assistant_voice") }
+        if (!editMode) {
+            val edit = chip("✎") { enterEditMode() }
+            edit.contentDescription = "Editar"
+            topStrip.addView(edit, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = dp(6) })
         }
-        topStrip.addView(ai, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
     }
 
     private fun toggleTopRadio(radio: String) {
