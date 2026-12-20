@@ -187,15 +187,23 @@ class SwitchRow(
             texts.addView(sub)
         }
         addView(texts, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = context.dp(10) })
-        stateView = context.textView(if (checked) "Ligado" else "Desligado", 11.5f, if (checked) look.accent else look.textMuted, bold = true)
-        stateView.pillButton(if (checked) look.accentSoft else look.chipBg, if (checked) look.accent else look.textMuted, 16f, 10, 5, 11f, true)
+        stateView = context.textView("", 11.5f, look.textMuted, bold = true)
+        renderState()
         addView(stateView)
         setOnClickListener {
             checked = !checked
-            stateView.text = if (checked) "Ligado" else "Desligado"
-            stateView.pillButton(if (checked) look.accentSoft else look.chipBg, if (checked) look.accent else look.textMuted, 16f, 10, 5, 11f, true)
+            renderState()
             onChange(checked)
         }
+    }
+
+    private fun renderState() {
+        stateView.text = if (checked) "Ligado" else "Desligado"
+        stateView.pillButton(if (checked) look.accentSoft else look.chipBg, if (checked) look.accent else look.textMuted, 16f, 10, 5, 11f, true)
+        // pillButton makes the pill clickable; left clickable it swallows taps on the
+        // "Ligado/Desligado" button instead of letting the row toggle.
+        stateView.isClickable = false
+        stateView.isFocusable = false
     }
 }
 
