@@ -640,7 +640,11 @@ data class BarConfig(
     val nav: List<String> = DEFAULT_NAV,
     val seatCaps: String = "",
     val fanTop: Int = 0,
-    val stripHidden: Int = 0
+    val stripHidden: Int = 0,
+    // Faixa superior global (sobre todos os apps), separada da faixa da Home (topBar).
+    // Default desligado: ate a 0.7.5 ela nao existia no spec, e na 0.7.6 ligou sozinha
+    // herdando o default do topBar, derrubando a barra inferior de quem a tinha desligada.
+    val topGlobal: Boolean = false
 ) {
     companion object {
         val DEFAULT_NAV = listOf("back", "home", "recents", "split", "drawer")
@@ -849,7 +853,8 @@ class LauncherPrefs(context: Context) {
             dock = dock, nav = nav,
             seatCaps = bar.getString("seat_caps", "") ?: "",
             fanTop = bar.getInt("fan_top", 0),
-            stripHidden = stripHidden
+            stripHidden = stripHidden,
+            topGlobal = bar.getBoolean("top_global", false)
         )
     }
 
@@ -869,6 +874,7 @@ class LauncherPrefs(context: Context) {
             .putString("dock", c.dock.joinToString("|"))
             .putString("seat_caps", c.seatCaps)
             .putInt("fan_top", c.fanTop)
+            .putBoolean("top_global", c.topGlobal)
             .apply()
         shell.edit().putBoolean("top_bar", c.topBar)
             .putBoolean("projection_panes", c.projectionPanes)
@@ -893,6 +899,7 @@ class LauncherPrefs(context: Context) {
         bar.edit().putBoolean("top_bar", on).apply()
         shell.edit().putBoolean("top_bar", on).apply()
     }
+    fun setTopGlobal(on: Boolean) { bar.edit().putBoolean("top_global", on).apply() }
     fun setHideByd(on: Boolean) { bar.edit().putBoolean("hide_byd", on).apply() }
     fun setAutoHide(on: Boolean) { bar.edit().putBoolean("auto_hide", on).apply() }
 

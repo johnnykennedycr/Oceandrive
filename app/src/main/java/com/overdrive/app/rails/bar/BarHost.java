@@ -804,6 +804,25 @@ public final class BarHost {
     // ── Spec and phases ──────────────────────────────────────────────────────────────────────────────────────────
 
     private void applySpec(BarSpec s) {
+        // Spec as received (attach and setSpec both land here); no personal data in it.
+        log.info("Bar spec received: " + s + ", phase=" + BarContract.phaseName(phase));
+        // Defensive: a top-only spec (bottom off, top band on) must not tear down a bottom bar that is
+        // already UP under a previous valid spec. That shape is what a launcher whose top band turned
+        // itself on by default sent after updating (bottom off in its prefs), and bringDown/restoreByd
+        // here put BYD's bar back over a working bar. Keep the bottom bar (and BYD's bar hidden) as it
+        // is and take only the top band from this spec. Turning the bottom bar off for real still works
+        // with the top band off too (enabled=false, topBar=false), or from a phase that is not UP.
+        boolean bottomWasUp = phase == BarContract.PHASE_UP && spec.enabled
+                && platform == BarContract.PLATFORM_OK && spec.bandPx > 0;
+        if (!s.enabled && s.topBar && bottomWasUp) {
+            spec.topBar = s.topBar;
+            if (barTop != null) barTop.setSpec(s.topBar);
+            journal.saveSpec(spec);
+            updateLink();
+            log.info("Bar: top-only spec while the bottom bar is up; keeping the bottom bar, "
+                    + "BYD's bar stays hidden (no restore)");
+            return;
+        }
         // The top band's toggle is its own, whatever happens to the bottom bar below.
         spec.topBar = s.topBar;
         if (barTop != null) barTop.setSpec(s.topBar);

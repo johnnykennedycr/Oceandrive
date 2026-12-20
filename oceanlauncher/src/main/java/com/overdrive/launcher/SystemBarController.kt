@@ -54,6 +54,12 @@ class SystemBarController(
 
     private var lookCfg: LookConfig = prefs.loadLook()
     private var barCfg: BarConfig = prefs.loadBar()
+
+    // Faixa superior global efetiva: so vai ao daemon (spec.topBar) se a faixa da Home
+    // (topBar) e a preferencia propria da faixa global (topGlobal, default desligada)
+    // estiverem ligadas. Sem isso, o default antigo do topBar ligava a faixa global
+    // sozinha na atualizacao e o attach com enabled=false derrubava a barra inferior.
+    private val topGlobalOn: Boolean get() = barCfg.topBar && barCfg.topGlobal
     private var rawSnapshot: VehicleSnapshot? = null
     private var snapshot: VehicleSnapshot? = null
     private var summary: JSONObject? = null
@@ -215,7 +221,7 @@ class SystemBarController(
         loadApps(force = false)
         poll.scheduleWithFixedDelay({ pollSummary() }, 0L, 4L, java.util.concurrent.TimeUnit.SECONDS)
         poll.scheduleWithFixedDelay({ pollCalibratedRange() }, 1L, 15L, java.util.concurrent.TimeUnit.SECONDS)
-        if (barCfg.enabled || barCfg.topBar) acquireLease()
+        if (barCfg.enabled || topGlobalOn) acquireLease()
         main.postDelayed(topTick, 15_000L)
     }
 
@@ -290,11 +296,11 @@ class SystemBarController(
     fun onConfigChanged() {
         runOnMain {
             val wasEnabled = barCfg.enabled
-            val wasTop = barCfg.topBar
+            val wasTop = topGlobalOn
             lookCfg = prefs.loadLook()
             barCfg = prefs.loadBar()
             refreshLook(force = false)
-            val wantAttach = barCfg.enabled || barCfg.topBar
+            val wantAttach = barCfg.enabled || topGlobalOn
             val wasAttach = wasEnabled || wasTop
             if (wantAttach != wasAttach) {
                 if (wantAttach) {
@@ -370,7 +376,7 @@ class SystemBarController(
         rawSnapshot = s
         ClimateOptimism.observe(s)
         snapshot = ClimateOptimism.effective(s)
-        if (!barCfg.enabled && !barCfg.topBar && !overlayBarUp) return
+        if (!barCfg.enabled && !topGlobalOn && !overlayBarUp) return
         refreshLook(force = false)
         maybeRenderBar()
         maybeRenderTop()
@@ -500,7 +506,7 @@ class SystemBarController(
         }
         val ir = try { IRailsBar.Stub.asInterface(binder) } catch (_: Throwable) { null }
         bar = ir
-        if (barCfg.enabled || barCfg.topBar) attachIfPossible()
+        if (barCfg.enabled || topGlobalOn) attachIfPossible()
     }
 
     private fun clearBinding() {
@@ -531,7 +537,7 @@ class SystemBarController(
 
     private fun attachIfPossible() {
         val b = bar ?: return
-        if ((!barCfg.enabled && !barCfg.topBar) || attached || activeCallback != null) return
+        if ((!barCfg.enabled && !topGlobalOn) || attached || activeCallback != null) return
         val spec = buildSpec()
         val cb = BarCallback()
         attachSeq++
@@ -612,7 +618,7 @@ class SystemBarController(
             edgePx = (28f * density).toInt().coerceAtLeast(16)
             homeShowsNavigation = false
             compactBand = false
-            topBar = barCfg.topBar
+            topBar = topGlobalOn
         }
     }
 
@@ -907,7 +913,7 @@ class SystemBarController(
         val env = summary?.optJSONObject("env")
         val range = summary?.optJSONObject("range")
         return buildString {
-            append(lookVersion).append('|').append(barCfg.topBar).append('|').append(rightHandDrive)
+            append(lookVersion).append('|').append(topGlobalOn).append('|').append(rightHandDrive)
             append('|').append(st?.topSupport).append(',').append(st?.topPhase).append(',')
                 .append(st?.topAside).append(',')
                 .append(st?.topLeft).append(',').append(st?.topTop).append(',')
@@ -939,7 +945,7 @@ class SystemBarController(
         }
         lastTopSig = topSignature()
         val st = barState
-        val show = barCfg.topBar && st != null &&
+        val show = topGlobalOn && st != null &&
             st.topSupport == BarContract.TOP_OK &&
             st.topPhase == BarContract.PHASE_UP &&
             st.topAside == BarContract.TOP_ASIDE_NONE
@@ -1209,7 +1215,7 @@ class SystemBarController(
 
     private fun handleTopTouch(ev: MotionEvent) {
         val st = barState ?: return
-        if (!barCfg.topBar || st.topSupport != BarContract.TOP_OK || st.topAside != BarContract.TOP_ASIDE_NONE) return
+        if (!topGlobalOn || st.topSupport != BarContract.TOP_OK || st.topAside != BarContract.TOP_ASIDE_NONE) return
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 topDownX = ev.x
