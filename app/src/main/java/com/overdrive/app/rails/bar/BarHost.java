@@ -458,6 +458,8 @@ public final class BarHost {
     private TopSensor topSensor;
     /** The band's surface generation, as the window thread last created it. */
     private volatile int topGeneration;
+    /** Each surface's generation, as the window thread last created it (for renewing after a display change). */
+    private final int[] surfaceGenerations = new int[3];
     /** The visibility's fullscreen flag, as the band hears it (its own window on Android 10, the sensor on 11+). */
     private boolean topVisFull;
     /** The launcher stopped answering: the band's window went; it comes back once it answers. */
@@ -2700,6 +2702,29 @@ public final class BarHost {
         }
     };
 
+    /**
+     * Fresh surfaces for the bar and the top band (and the sheet, while open) after the display's density
+     * changed under them: the windows keep their frames, so this is the only way the launcher hears the new
+     * density and redraws at the right scale. State thread; the renewals run on the window thread.
+     */
+    private void renewSurfaces() {
+        if (windows == null || renderer == null) return;
+        int barGen = surfaceGenerations[BarContract.SURFACE_BAR];
+        int topGen = surfaceGenerations[BarContract.SURFACE_TOP];
+        int sheetGen = expanded ? surfaceGenerations[BarContract.SURFACE_SHEET] : 0;
+        log.info("Bar: renewing the bar surfaces at " + dpi + " dpi");
+        ui.post(() -> {
+            try {
+                if (windows == null) return;
+                windows.renew(BarContract.SURFACE_BAR, barGen);
+                windows.renew(BarContract.SURFACE_TOP, topGen);
+                if (sheetGen != 0) windows.renew(BarContract.SURFACE_SHEET, sheetGen);
+            } catch (Throwable t) {
+                log.warn("Bar: surface renewal after a density change failed: " + BarSystem.describe(t));
+            }
+        });
+    }
+
     private void watchDisplay(@Nullable DisplayManager dm) {
         if (dm == null) return;
         displayListener = new DisplayManager.DisplayListener() {
@@ -2718,18 +2743,24 @@ public final class BarHost {
                 int r = rotation;
                 readDisplay();
                 boolean turned = r != rotation;
+                boolean densityChanged = d != 0 && d != dpi;
                 if (barTop != null) {
                     barTop.onScreen(screenOn());
                     // The status bar's frame follows a turn or a new size: the band moves to it.
-                    if (w != dispW || h != dispH || turned || d != dpi) barTop.onDisplayChanged();
+                    if (w != dispW || h != dispH || turned || densityChanged) barTop.onDisplayChanged();
                 }
-                if ((w != dispW || h != dispH || turned) && phase == BarContract.PHASE_UP) {
-                    log.info("Bar: display now " + dispW + "x" + dispH + (turned ? ", turned to " + rotation * 90 + "°"
-                            : ""));
+                if ((w != dispW || h != dispH || turned || densityChanged) && phase == BarContract.PHASE_UP) {
+                    log.info("Bar: display now " + dispW + "x" + dispH + " @" + dpi + " dpi"
+                            + (turned ? ", turned to " + rotation * 90 + "°" : ""));
                     // lv2-portrait2: the band's overscan goes to the edge that is the screen's bottom now (Android
                     // turned it to a side with the screen), then the windows are laid out from it
                     if (turned) applyByd("screen turned");
                     layoutBar();
+                    // A density-only change resizes no window, so no surfaceChanged reaches the launcher and it
+                    // would keep drawing at the old density (bars shrunk or swollen) until the next surface.
+                    // Hand it fresh surfaces at the new density, and the state that carries it.
+                    if (densityChanged) renewSurfaces();
+                    publishAndSend();
                 } else if (turned && phase == BarContract.PHASE_STARTING) {
                     // lv2-portrait2: turned while the bar comes up: its window follows now; the band goes on with its
                     // first frame, on the screen's bottom as it stands then
@@ -2931,6 +2962,7 @@ public final class BarHost {
     private final BarWindows.Sink sink = new BarWindows.Sink() {
         @Override
         public void surface(int id, int generation, @NonNull Surface surface, int width, int height) {
+            if (id >= 0 && id < surfaceGenerations.length) surfaceGenerations[id] = generation;
             if (id == BarContract.SURFACE_TOP) topGeneration = generation;
             IBarCallback r = inputTarget;
             if (r == null) return;

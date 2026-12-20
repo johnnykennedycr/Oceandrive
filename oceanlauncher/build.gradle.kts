@@ -23,8 +23,8 @@ android {
         minSdk = 28
         targetSdk = 25
         // The official launcher is versionCode 1; OceanLauncher starts above it and bumps per UI release.
-        versionCode = (project.findProperty("oceanlauncherVersionCode") as? String)?.toIntOrNull() ?: 18
-        versionName = (project.findProperty("oceanlauncherVersionName") as? String) ?: "0.7.10"
+        versionCode = (project.findProperty("oceanlauncherVersionCode") as? String)?.toIntOrNull() ?: 19
+        versionName = (project.findProperty("oceanlauncherVersionName") as? String) ?: "0.7.11"
     }
 
     signingConfigs {

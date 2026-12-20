@@ -600,7 +600,10 @@ class SystemBarController(
     }
 
     private fun buildSpec(): BarSpec {
-        val density = context.resources.displayMetrics.density
+        // Core's density wins: it reads the display itself, and an app in front can change it under
+        // us without this process's resources following at once. The band is sized in its px.
+        val coreDpi = barState?.densityDpi ?: 0
+        val density = if (coreDpi > 0) coreDpi / 160f else context.resources.displayMetrics.density
         val scale = when (barCfg.size) {
             "s" -> 0.88f
             "l" -> 1.14f
@@ -660,9 +663,20 @@ class SystemBarController(
             }
             main.post {
                 if (activeCallback !== this) return@post
+                val frontChanged = barApps?.foreground != copy.foreground ||
+                    barApps?.fullscreen != copy.fullscreen
                 barApps = copy
-                maybeRenderBar()
-                maybeRenderTop()
+                if (frontChanged) {
+                    // A new app in front (or fullscreen starting/ending) can change the display's
+                    // density and the bars' frames under us: re-send the spec at the current
+                    // density and redraw both bands, so neither stays at the old scale.
+                    pushSpecIfNeeded()
+                    renderBar()
+                    renderTop(force = true)
+                } else {
+                    maybeRenderBar()
+                    maybeRenderTop()
+                }
             }
         }
 
@@ -844,6 +858,7 @@ class SystemBarController(
     private fun barSignature(): String {
         val s = snapshot
         return buildString {
+            append(barSlot.width).append('x').append(barSlot.height).append('@').append(barSlot.dpi).append('|')
             append(lookVersion).append('|').append(barCfg.hashCode()).append('|').append(rightHandDrive)
             append('|').append(appsVersion).append('|').append(barApps?.foreground)
             append('|').append(barState?.autoHidden).append(',').append(barState?.revealed)
@@ -913,6 +928,7 @@ class SystemBarController(
         val env = summary?.optJSONObject("env")
         val range = summary?.optJSONObject("range")
         return buildString {
+            append(topSlot.width).append('x').append(topSlot.height).append('@').append(topSlot.dpi).append('|')
             append(lookVersion).append('|').append(topGlobalOn).append('|').append(rightHandDrive)
             append('|').append(st?.topSupport).append(',').append(st?.topPhase).append(',')
                 .append(st?.topAside).append(',')
@@ -1042,7 +1058,21 @@ class SystemBarController(
     // ── State / auto-hide / expanded sheet ──────────────────────────────────────────────────────────────────────
 
     private fun handleState(st: BarState) {
+        // The display's density changed under the bars (an app in front can do that): adopt core's
+        // density for every slot, re-send the spec so the band is sized in the new px, and redraw
+        // both bands at the right scale instead of waiting for a fresh surface.
+        val densityChanged = st.densityDpi > 0 &&
+            (barSlot.dpi != st.densityDpi || topSlot.dpi != st.densityDpi || sheetSlot.dpi != st.densityDpi)
         barState = st
+        if (densityChanged) {
+            barSlot.dpi = st.densityDpi
+            topSlot.dpi = st.densityDpi
+            sheetSlot.dpi = st.densityDpi
+            lastBarSig = ""
+            lastTopSig = ""
+            lastSheetSig = ""
+            pushSpecIfNeeded()
+        }
         val up = (st.phase == BarContract.PHASE_UP || st.phase == BarContract.PHASE_STARTING) && st.platform == BarContract.PLATFORM_OK
         updateOverlay(up)
         if (!st.expanded && sheetOpen) {
@@ -1067,7 +1097,7 @@ class SystemBarController(
             else main.removeCallbacks(revealHideRunnable)
         }
         renderBar()
-        maybeRenderTop()
+        if (densityChanged) renderTop(force = true) else maybeRenderTop()
         if (sheetOpen && sheetSlot.surface != null) maybeRenderSheet()
     }
 
