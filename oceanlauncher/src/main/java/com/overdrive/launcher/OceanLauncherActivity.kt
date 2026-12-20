@@ -972,6 +972,7 @@ class OceanLauncherActivity : Activity(), BarHost {
         // place; centre = open-app tabs; right = Wi-Fi, 4G, outside/cabin temps, battery/range.
         val tabs = (application as OceanLauncherApp).systemBar.openAppTabs()
         val cabin = s?.cabinTempC?.takeIf { !it.isNaN() }
+        val now = Calendar.getInstance()
         val sig = listOf(
             now.get(Calendar.DAY_OF_MONTH), now.get(Calendar.HOUR_OF_DAY), now.get(Calendar.MINUTE),
             soc, range, outside, cabin, place, editMode,
