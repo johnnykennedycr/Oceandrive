@@ -342,6 +342,8 @@ public final class BarHost {
     private final BarMargins margins = new BarMargins();
     /** The bottom margin last put in force for the app in front (-1: none yet). */
     private int appliedMargin = -1;
+    /** A band change waits for a projection app to leave the front ({@link #applyByd}). */
+    private boolean bandDeferredForProjection;
     /** carplay: the band of the bar window last laid out ({@link #bandFor}); 0 for the edge strip or none yet. */
     private int windowBand;
     private final BarApps apps = new BarApps();
@@ -1074,6 +1076,24 @@ public final class BarHost {
     private boolean applyByd(String why) {
         if (systemDied) return false;
         if (bydWaits(BarBydDefer.APPLY, why)) return true;
+        // A projection app's picture is negotiated once, at the size the display had when it came
+        // forward, and its window is laid out under every bar: rewriting the overscan under it
+        // (a park or unpark, a band or margin change, auto-hide) does not renegotiate the picture,
+        // it shifts the whole window up under the top band. So while one is in front and a band is
+        // already in force, a change of band waits until it leaves ({@link #onTasksChanged}).
+        if (phase == BarContract.PHASE_UP && byd != null && byd.bandInForce > 0
+                && ProjectionApps.isProjection(apps.foreground)) {
+            int band = autoHidden || hiddenForHold ? 0 : marginFor(apps.foreground);
+            if (band != byd.bandInForce) {
+                if (!bandDeferredForProjection) {
+                    log.info("Bar: band " + byd.bandInForce + " -> " + band + " waits while "
+                            + apps.foreground + " is in front (" + why + ")");
+                }
+                bandDeferredForProjection = true;
+                return true;
+            }
+        }
+        bandDeferredForProjection = false;
         return applyBydNow();
     }
 
@@ -2169,6 +2189,9 @@ public final class BarHost {
         if (phase != BarContract.PHASE_UP || autoHidden || renderer == null || systemDied || !spec.hideByd) return false;
         // Never while BYD's camera view holds the bar away: its writes wait then.
         if (bydDefer.held()) return false;
+        // A projection app keeps the park state it arrived with: parking or unparking rewrites the
+        // overscan under its negotiated picture and shifts it up ({@link #applyByd}).
+        if (ProjectionApps.isProjection(apps.foreground)) return parked;
         if (!byd.parkable(marginFor(apps.foreground))) return false;
         String fg = apps.foreground;
         if (fgKey().equals(navHiddenFor)) return false;
@@ -2424,6 +2447,13 @@ public final class BarHost {
             // main app, which was in front a moment ago).
             refreshMargins();
             followFront();
+            // A band change that waited for a projection app ({@link #applyByd}) goes in once it
+            // has left, even when followFront saw nothing to do (auto-hidden, say).
+            if (bandDeferredForProjection && !ProjectionApps.isProjection(apps.foreground)) {
+                bandDeferredForProjection = false;
+                applyByd("projection left");
+                publishAndSend();
+            }
             updatePark();
         }
     }
