@@ -996,8 +996,8 @@ class OceanLauncherActivity : Activity(), BarHost {
         topStrip.removeAllViews()
 
         fun chip(text: String, onClick: (() -> Unit)? = null): TextView {
-            val c = contextTextView(text, 11f, l.text, bold = true)
-            c.pillButton(LookResolver.chipFill(l, .82f), l.text, 14f, 10, 5, 11f, true,
+            val c = contextTextView(text, 12.5f, l.text, bold = true)
+            c.pillButton(LookResolver.chipFill(l, .82f), l.text, 14f, 10, 5, 12.5f, true,
                 LookResolver.withAlpha(l.text, .08f))
             if (onClick != null) c.setOnClickListener { onClick() }
             return c
@@ -1037,7 +1037,7 @@ class OceanLauncherActivity : Activity(), BarHost {
         clockCol.addView(contextTextView(timeText, 30f, l.text, bold = true))
         val datePlace = String.format(Locale.getDefault(), "%ta, %td %tb", now, now, now) +
             (place?.let { " · $it" } ?: "")
-        clockCol.addView(contextTextView(datePlace, 11.5f, l.textMuted).apply { setPadding(0, dp(2), 0, 0) })
+        clockCol.addView(contextTextView(datePlace, 13f, l.textMuted).apply { setPadding(0, dp(2), 0, 0) })
         topStrip.addView(clockCol, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { marginEnd = dp(10) })
@@ -1054,8 +1054,8 @@ class OceanLauncherActivity : Activity(), BarHost {
             val bg = if (tab.foreground) LookResolver.withAlpha(l.accent, .22f) else LookResolver.chipFill(l, .82f)
             val stroke = if (tab.foreground) LookResolver.withAlpha(l.accent, .65f)
                 else LookResolver.withAlpha(l.text, .08f)
-            val c = contextTextView(label, 11f, fg, bold = true)
-            c.pillButton(bg, fg, 14f, 10, 5, 11f, true, stroke)
+            val c = contextTextView(label, 12.5f, fg, bold = true)
+            c.pillButton(bg, fg, 14f, 10, 5, 12.5f, true, stroke)
             try {
                 val icon = tab.icon?.mutate()
                 icon?.setBounds(0, 0, dp(18), dp(18))
@@ -1101,13 +1101,13 @@ class OceanLauncherActivity : Activity(), BarHost {
             val fg = if (on) live else l.textMuted
             val bg = if (on) LookResolver.withAlpha(live, .20f) else LookResolver.chipFill(l, .82f)
             val stroke = if (on) LookResolver.withAlpha(live, .45f) else LookResolver.withAlpha(l.text, .08f)
-            val c = contextTextView(text, 11f, fg, bold = true)
-            c.pillButton(bg, fg, 14f, 10, 5, 11f, true, stroke)
+            val c = contextTextView(text, 12.5f, fg, bold = true)
+            c.pillButton(bg, fg, 14f, 10, 5, 12.5f, true, stroke)
             c.contentDescription = when (radio) {
-                "wifi" -> if (on) "Desligar Wi-Fi" else "Ligar Wi-Fi"
+                "wifi" -> "Escolher rede Wi-Fi"
                 else -> if (on) "Desligar dados móveis" else "Ligar dados móveis"
             }
-            c.setOnClickListener { toggleTopRadio(radio) }
+            c.setOnClickListener { if (radio == "wifi") TopBarActions.openWifiPicker(this) else toggleTopRadio(radio) }
             addChip(c)
         }
         if ((barCfg.stripHidden and (1 shl 1)) == 0) {
@@ -1115,7 +1115,7 @@ class OceanLauncherActivity : Activity(), BarHost {
             radioChip("4G", radios.mobileOn, "data")
         }
         if ((barCfg.stripHidden and (1 shl 5)) == 0 && outside != null) {
-            addChip(chip(String.format(Locale.US, "Ext %.0f°", outside)))
+            addChip(chip(String.format(Locale.US, "%.0f°", outside)))
         }
         if ((barCfg.stripHidden and (1 shl 0)) == 0) {
             val batText = buildString {

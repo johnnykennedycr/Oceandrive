@@ -1327,6 +1327,8 @@ class SystemBarController(
             }
         }
 
+        override fun openWifiPicker() { TopBarActions.openWifiPicker(context) }
+
         override fun openAssistant() {
             TopBarActions.requestAssistant(context) { launchCorePage("assistant_voice") }
         }

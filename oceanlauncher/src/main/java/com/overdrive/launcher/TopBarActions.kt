@@ -72,6 +72,20 @@ object TopBarActions {
         return TopRadios(wifiOn = wifiOn, mobileOn = mobileOn)
     }
 
+    /** Opens the system Wi-Fi panel so a network can be chosen; falls back to Wi-Fi settings. */
+    fun openWifiPicker(context: Context) {
+        val app = context.applicationContext
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                app.startActivity(Intent(Settings.Panel.ACTION_WIFI).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                return
+            } catch (_: Throwable) {}
+        }
+        try {
+            app.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: Throwable) {}
+    }
+
     /** Flips one radio through core's keymap fire route, which drives {@code svc} and keep-alives. */
     fun toggleRadio(context: Context, radio: String, onDone: ((Boolean) -> Unit)? = null) {
         val app = context.applicationContext

@@ -45,6 +45,7 @@ interface TopActions {
     fun openPage(page: String)
     fun openEditor()
     fun toggleRadio(radio: String)
+    fun openWifiPicker()
     fun openAssistant()
     fun openApp(pkg: String)
 }
@@ -216,9 +217,9 @@ object SystemBarPainter {
             val draw: (Canvas, RectF, Boolean) -> Unit
         )
         val climateItems = ArrayList<CItem>()
-        val tempValPaint = paint(if (largeKey) 20f else 18f, look.text, true, dim, Paint.Align.CENTER)
-        val chevPaint = paint(if (largeKey) 22f else 20f, look.textMuted, false, dim, Paint.Align.CENTER)
-        val chevW = max(d * 24f, chevPaint.measureText("\u2039") + d * 12f)
+        val tempValPaint = paint(if (largeKey) 22f else 20f, look.text, true, dim, Paint.Align.CENTER)
+        val chevPaint = paint(if (largeKey) 29f else 27f, look.textMuted, true, dim, Paint.Align.CENTER)
+        val chevW = max(d * 30f, chevPaint.measureText("\u2039") + d * 12f)
         val valPad = d * 5f
 
         fun tempDeci(v: Float): String = if (v.isNaN()) "--\u00B0" else String.format(Locale.US, "%.1f\u00B0", v)
@@ -284,7 +285,7 @@ object SystemBarPainter {
                 val top = cy - iconSize / 2f
                 val icon = context.getDrawable(R.drawable.ic_fan)
                 if (icon != null) drawDrawable(cv, icon, RectF(startX, top, startX + iconSize, top + iconSize), color)
-                val p = paint(if (largeKey) 20f else 18f, color, true, dim, Paint.Align.LEFT)
+                val p = paint(if (largeKey) 22f else 20f, color, true, dim, Paint.Align.LEFT)
                 cv.drawText(fanText, startX + iconSize + iconGap, centeredBaseline(p, cy), p)
                 hits.add(BarHit(RectF(lc), "climate:fan_down", { actions.climate("fan_down") }))
                 hits.add(BarHit(RectF(rc), "climate:fan_up", { actions.climate("fan_up") }))
@@ -295,19 +296,8 @@ object SystemBarPainter {
         addFanItem()
 
         val profile = cfg.climate
+        // Recirculation takes the old front-defrost ("Def") slot; defrost stays in the climate sheet.
         if (profile != "minimal") {
-            val defOn = snap?.defrostFront == VehicleSnapshot.YES
-            climateItems.add(CItem(key, "climate:defrost_front") { cv, rect, pressed ->
-                drawKeyBg(cv, rect,
-                    if (defOn) LookResolver.withAlpha(look.accent, 0.18f) else LookResolver.chipFill(look, 0.55f),
-                    if (defOn) LookResolver.withAlpha(look.accent, 0.55f) else LookResolver.withAlpha(look.text, 0.07f),
-                    if (key >= d * 47f) d * 15f else d * 13f, pressed, look)
-                val p = paint(9.5f, if (defOn) look.accent else look.textMuted, true, dim)
-                drawTwoLine(cv, "Def", "\u25E2", rect.centerX(), cy, p)
-                hits.add(BarHit(RectF(rect), "climate:defrost_front", { actions.climate("defrost_front") }, { actions.openClimate() }))
-            })
-        }
-        if (profile == "full") {
             val recOn = snap?.recirc == VehicleSnapshot.YES
             climateItems.add(CItem(key, "climate:recirc") { cv, rect, pressed ->
                 drawKeyBg(cv, rect,
@@ -325,13 +315,15 @@ object SystemBarPainter {
                 }
                 hits.add(BarHit(RectF(rect), "climate:recirc", { actions.climate("recirc") }, { actions.openClimate() }))
             })
+        }
+        if (profile == "full") {
             val rearDef = snap?.defrostRear == VehicleSnapshot.YES
             climateItems.add(CItem(key, "climate:defrost_rear") { cv, rect, pressed ->
                 drawKeyBg(cv, rect,
                     if (rearDef) LookResolver.withAlpha(look.accent, 0.18f) else LookResolver.chipFill(look, 0.55f),
                     if (rearDef) LookResolver.withAlpha(look.accent, 0.55f) else LookResolver.withAlpha(look.text, 0.07f),
                     if (key >= d * 47f) d * 15f else d * 13f, pressed, look)
-                val p = paint(9.5f, if (rearDef) look.accent else look.textMuted, true, dim, Paint.Align.CENTER)
+                val p = paint(11f, if (rearDef) look.accent else look.textMuted, true, dim, Paint.Align.CENTER)
                 cv.drawText("Rear", rect.centerX(), centeredBaseline(p, cy), p)
                 hits.add(BarHit(RectF(rect), "climate:defrost_rear", { actions.climate("defrost_rear") }, { actions.openClimate() }))
             })
@@ -373,7 +365,7 @@ object SystemBarPainter {
                 if (key >= d * 47f) d * 15f else d * 13f, pressedKey == hitKey, look)
             val glyph = navGlyph(action)
             if (glyph != null) {
-                val p = paint(18f, look.text, true, dim, Paint.Align.CENTER)
+                val p = paint(20f, look.text, true, dim, Paint.Align.CENTER)
                 c.drawText(glyph, rect.centerX(), centeredBaseline(p, rect.centerY()), p)
             } else {
                 val res = iconRes(action)
@@ -426,7 +418,7 @@ object SystemBarPainter {
             val mx = if (dock.isEmpty()) dockX else dockX + dock.size * (key + dockGap) + d * 4f - dockGap
             val rect = RectF(mx, cy - key / 2f, mx + key, cy + key / 2f)
             drawKeyBg(c, rect, LookResolver.withAlpha(look.accent, 0.18f), LookResolver.withAlpha(look.accent, 0.55f), tileRadius, pressedKey == "mode", look)
-            val p = paint(16f, look.accent, true, dim, Paint.Align.CENTER)
+            val p = paint(18f, look.accent, true, dim, Paint.Align.CENTER)
             c.drawText("\u2726", rect.centerX(), centeredBaseline(p, rect.centerY()), p)
             hits.add(BarHit(RectF(rect), "mode", { actions.mode() }))
         }
@@ -443,8 +435,8 @@ object SystemBarPainter {
      * Top band over BYD's status bar on every app, in the owner's layout: on the left the AI
      * assistant (robot), a larger clock with the date below and the current place
      * (neighbourhood, city); in the centre tabs for the open apps, most recent first, the
-     * foreground one highlighted; on the right Wi-Fi and 4G toggles, the outside
-     * temperature, and battery with the personalised range. Home status chips (trip)
+     * foreground one highlighted; on the right Wi-Fi (tap opens the network picker) and 4G toggle, the outside
+     * temperature (value only), and battery with the personalised range. Home status chips (trip)
      * ride after the place and are dropped first when space runs out, then the
      * place and the app tabs shrink; the left and right clusters always stay. A downward
      * swipe is handled by the controller (pull-down).
@@ -524,8 +516,8 @@ object SystemBarPainter {
         val timeText = if (is24) String.format(Locale.US, "%02d:%s", h12, minute)
         else String.format(Locale.US, "%d:%s", h12, minute)
         val dateText = String.format(Locale.getDefault(), "%ta, %td %tb", cal, cal, cal)
-        itemsLeft.add(Item(timeText, look.text, true, 16.5f * s, null,
-            "top:clock", 5, dateText, look.textMuted, 9.5f * s) { actions.openEditor() })
+        itemsLeft.add(Item(timeText, look.text, true, 18f * s, null,
+            "top:clock", 5, dateText, look.textMuted, 10.5f * s) { actions.openEditor() })
 
         // Place is the daemon's reverse-geocode cache label: "district, city" when both resolve.
         // The daemon writes JSON null while unresolved, and optString renders that as the
@@ -535,7 +527,7 @@ object SystemBarPainter {
             else env.optString("place").takeIf { it.isNotBlank() && it != "null" }
         if (place != null) {
             val shortPlace = if (place.length > 30) place.take(29) + "\u2026" else place
-            itemsLeft.add(Item(shortPlace, look.textMuted, false, 12.0f * s, null,
+            itemsLeft.add(Item(shortPlace, look.textMuted, false, 13.5f * s, null,
                 "top:place", 2) { actions.openPage("vehicle") })
         }
 
@@ -559,7 +551,7 @@ object SystemBarPainter {
                     HomeStatus.KIND_TRIP -> "trips"
                     else -> "dashboard"
                 }
-                itemsLeft.add(Item("\u25CF ${homeStatus.label(i)}", color, true, 11.5f * s,
+                itemsLeft.add(Item("\u25CF ${homeStatus.label(i)}", color, true, 13f * s,
                     LookResolver.chipFill(look, 0.35f), "top:chip$i", 1) { actions.openPage(target) })
             }
         }
@@ -568,19 +560,19 @@ object SystemBarPainter {
         val liveTone = 0xFF45D483.toInt()
         val wifiColor = if (wifiOn) liveTone else look.textMuted
         val wifiBg = if (wifiOn) LookResolver.withAlpha(liveTone, 0.22f) else LookResolver.chipFill(look, 0.35f)
-        itemsRight.add(Item("Wi-Fi", wifiColor, true, 11.5f * s, wifiBg,
-            "top:wifi", 5) { actions.toggleRadio("wifi") })
+        itemsRight.add(Item("Wi-Fi", wifiColor, true, 13.5f * s, wifiBg,
+            "top:wifi", 5) { actions.openWifiPicker() })
 
         val mobileColor = if (mobileOn) liveTone else look.textMuted
         val mobileBg = if (mobileOn) LookResolver.withAlpha(liveTone, 0.22f) else LookResolver.chipFill(look, 0.35f)
-        itemsRight.add(Item("4G", mobileColor, true, 11.5f * s, mobileBg,
+        itemsRight.add(Item("4G", mobileColor, true, 13.5f * s, mobileBg,
             "top:cell", 5) { actions.toggleRadio("data") })
 
         val outside = snap?.outsideTempC?.takeIf { !it.isNaN() }
             ?: summary?.optJSONObject("env")?.optDouble("tempC", Double.NaN)?.takeIf { it.isFinite() }?.toFloat()
         if (outside != null) {
-            itemsRight.add(Item(String.format(Locale.US, "Ext %.0f\u00B0", outside), look.textMuted, false,
-                11.5f * s, null, "top:temp_out", 4) { actions.openPage("weather") })
+            itemsRight.add(Item(String.format(Locale.US, "%.0f\u00B0", outside), look.textMuted, false,
+                13.5f * s, null, "top:temp_out", 4) { actions.openPage("weather") })
         }
         val soc = snap?.socPct?.takeIf { !it.isNaN() }?.roundToInt()
             ?: summary?.optJSONObject("range")?.optDouble("socPct", Double.NaN)?.takeIf { it.isFinite() }?.roundToInt()
@@ -597,7 +589,7 @@ object SystemBarPainter {
                 val dist = if (miles) (rangeKm * 0.621371f).roundToInt() else rangeKm
                 sb.append(" \u00B7 ").append(dist).append(if (miles) " mi" else " km")
             }
-            itemsRight.add(Item(sb.toString(), look.text, true, 12.0f * s,
+            itemsRight.add(Item(sb.toString(), look.text, true, 14f * s,
                 LookResolver.chipFill(look, 0.40f), "top:battery", 5) { actions.openPage("dashboard") })
         }
 
@@ -624,7 +616,7 @@ object SystemBarPainter {
         }
 
         // Centre tabs: icon + short label; as many as fit between the clusters.
-        val tabPaint = paint(11.5f * s, look.text, true, dim)
+        val tabPaint = paint(13.5f * s, look.text, true, dim)
         val tabIcon = chipH * 0.58f
         fun tabLabel(tab: TopAppTab, maxChars: Int): String =
             if (tab.label.length > maxChars) tab.label.take(maxChars - 1) + "\u2026" else tab.label
@@ -740,7 +732,7 @@ object SystemBarPainter {
                         RectF(ix, cy - tabIcon / 2f, ix + tabIcon, cy + tabIcon / 2f), null)
                 }
                 ix += tabIcon + d * 4f
-                val lp = paint(11.5f * s, if (tab.foreground) look.text else look.textMuted, true, dim)
+                val lp = paint(13.5f * s, if (tab.foreground) look.text else look.textMuted, true, dim)
                 c.drawText(tabLabel(tab, maxChars), ix, centeredBaseline(lp, cy), lp)
                 val pkg = tab.pkg
                 hits.add(BarHit(RectF(tx, 0f, tx + tw, hf), key, { actions.openApp(pkg) }, null))

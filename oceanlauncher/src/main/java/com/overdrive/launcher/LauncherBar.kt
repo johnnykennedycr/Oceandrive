@@ -210,18 +210,18 @@ class LauncherBar(context: Context, private val host: BarHost) : LinearLayout(co
 
         fun tempKey(isDriver: Boolean) {
             val box = context.horizontalRow()
-            val chevronL = context.textView("\u2039", 20f, look.textMuted).apply {
+            val chevronL = context.textView("\u2039", 27f, look.textMuted, bold = true).apply {
                 setPadding(context.dp(4), context.dp(3), context.dp(4), context.dp(3))
                 setOnClickListener { host.barClimate(if (isDriver) "temp_driver_down" else "temp_pass_down") }
             }
             val value = context.textView(
                 tempDeci(if (isDriver) s?.driverTempC ?: Float.NaN else s?.passengerTempC ?: Float.NaN),
-                if (largeKey) 20f else 18f, look.text, bold = true
+                if (largeKey) 22f else 20f, look.text, bold = true
             ).apply {
                 setPadding(context.dp(2), context.dp(2), context.dp(2), context.dp(2))
                 setOnClickListener { host.barOpenClimatePanel() }
             }
-            val chevronR = context.textView("\u203A", 20f, look.textMuted).apply {
+            val chevronR = context.textView("\u203A", 27f, look.textMuted, bold = true).apply {
                 setPadding(context.dp(4), context.dp(3), context.dp(4), context.dp(3))
                 setOnClickListener { host.barClimate(if (isDriver) "temp_driver_up" else "temp_pass_up") }
             }
@@ -254,7 +254,7 @@ class LauncherBar(context: Context, private val host: BarHost) : LinearLayout(co
         }
         val fanColor = if (fanOn) look.accent else look.text
         val fanBox = context.horizontalRow()
-        val fanL = context.textView("\u2039", 20f, look.textMuted).apply {
+        val fanL = context.textView("\u2039", 27f, look.textMuted, bold = true).apply {
             setPadding(context.dp(4), context.dp(3), context.dp(4), context.dp(3))
             setOnClickListener { host.barClimate("fan_down") }
         }
@@ -267,13 +267,13 @@ class LauncherBar(context: Context, private val host: BarHost) : LinearLayout(co
             setColorFilter(fanColor)
             setPadding(context.dp(2), context.dp(2), context.dp(2), context.dp(2))
         }
-        val fanVal = context.textView(fanText, if (largeKey) 20f else 18f, fanColor, bold = true).apply {
+        val fanVal = context.textView(fanText, if (largeKey) 22f else 20f, fanColor, bold = true).apply {
             setPadding(context.dp(1), context.dp(2), context.dp(2), context.dp(2))
             setOnClickListener { host.barOpenClimatePanel() }
         }
         fanMid.addView(fanIcon, LayoutParams(context.dp(26), context.dp(26)))
         fanMid.addView(fanVal, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-        val fanR = context.textView("\u203A", 20f, look.textMuted).apply {
+        val fanR = context.textView("\u203A", 27f, look.textMuted, bold = true).apply {
             setPadding(context.dp(4), context.dp(3), context.dp(4), context.dp(3))
             setOnClickListener { host.barClimate("fan_up") }
         }
@@ -283,29 +283,23 @@ class LauncherBar(context: Context, private val host: BarHost) : LinearLayout(co
         fanBox.background = gradientBg(LookResolver.chipFill(look, 0.4f), 13f, LookResolver.withAlpha(look.text, 0.06f), 1f, context)
         parent.addView(fanBox, LayoutParams(LayoutParams.WRAP_CONTENT, key).apply { marginEnd = context.dp(5) })
 
+        // Recirculation takes the old front-defrost ("Def") slot; defrost stays in the climate panel.
         if (profile != "minimal") {
-            val defrostOn = s?.defrostFront == VehicleSnapshot.YES
-            val defKey = context.textView("Def\n\u25E2", 9.5f, if (defrostOn) look.accent else look.textMuted, bold = true).apply {
-                gravity = Gravity.CENTER; setLineSpacing(0f, 0.95f); includeFontPadding = false
-            }
-            styleKey(defKey, look, key, highlight = defrostOn)
-            defKey.setOnClickListener { host.barClimate("defrost_front") }
-            defKey.setOnLongClickListener { host.barOpenClimatePanel(); true }
-            parent.addView(defKey, LayoutParams(key, key).apply { marginEnd = context.dp(5) })
-        }
-        if (profile == "full") {
             val recircOn = s?.recirc == VehicleSnapshot.YES
             val recKey = ImageView(context).apply {
                 setImageResource(R.drawable.ic_recirc)
                 setColorFilter(if (recircOn) look.accent else look.textMuted)
-                setPadding(context.dp(10), context.dp(10), context.dp(10), context.dp(10))
+                setPadding(context.dp(9), context.dp(9), context.dp(9), context.dp(9))
+                contentDescription = if (recircOn) "Desligar recirculação de ar" else "Ligar recirculação de ar"
             }
             styleKey(recKey, look, key, highlight = recircOn)
             recKey.setOnClickListener { host.barClimate("recirc") }
             recKey.setOnLongClickListener { host.barOpenClimatePanel(); true }
             parent.addView(recKey, LayoutParams(key, key).apply { marginEnd = context.dp(5) })
+        }
+        if (profile == "full") {
             val rearDef = s?.defrostRear == VehicleSnapshot.YES
-            val rearKey = context.textView("Rear", 9.5f, if (rearDef) look.accent else look.textMuted, bold = true).apply {
+            val rearKey = context.textView("Rear", 11f, if (rearDef) look.accent else look.textMuted, bold = true).apply {
                 gravity = Gravity.CENTER; includeFontPadding = false
             }
             styleKey(rearKey, look, key, highlight = rearDef)
