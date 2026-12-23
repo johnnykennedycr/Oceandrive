@@ -1104,7 +1104,9 @@
     <string name="logs_send_upload">Upload &amp; get a code</string>
     <string name="logs_send_upload_desc">Sends the log to us and gives you a short code. Easiest for support.</string>
     <string name="logs_send_share">Share file…</string>
-    <string name="logs_send_share_desc">Save or send the log yourself via the share sheet.</string>
+    <string name="logs_send_share_desc">Saves a copy to Download/OceanDrive, then offers the share sheet.</string>
+    <string name="logs_saved_to_downloads">Saved to:\n%1$s\n\nYou can copy or send it from the file manager (Download → OceanDrive).</string>
+    <string name="logs_save_to_downloads_failed">Could not save a copy to Download/OceanDrive. You can still share the log file.</string>
     <string name="logs_section_hint">Choose the log that best matches the issue. If you\'re unsure, send Camera first; for remote-access problems, also send the tunnel you use.</string>
     <string name="logs_when_to_send_prefix">"Send this log when: "</string>
     <!-- Daemon log triage (default locale). Keep aligned with DaemonLogPaths.java; Hebrew in values-he. -->

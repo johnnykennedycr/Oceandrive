@@ -187,15 +187,21 @@ public class BarHostBydWritesContractTest {
     }
 
     @Test
-    public void projectionWritesWaitExceptTheMoveOntoItsCompactBand() throws IOException {
+    public void projectionWritesWaitTheMoveOntoItsCompactBandIncluded() throws IOException {
         String src = read("app/src/main/java/com/overdrive/app/rails/bar/BarHost.java");
         // The gate covers every phase (the bar coming up over a projection app, no band in force
-        // yet, our bar away), and the one write it lets through is the move onto the compact
-        // band its picture expects.
+        // yet, our bar away), with no exception: the move onto the compact band rewrites the
+        // policy and overscan under the negotiated picture like any other write, and letting it
+        // through on entry left a white strip that leaving and coming back never cleared.
         String gate = body(src, "private boolean applyByd(String why) {");
         assertTrue(gate.contains("if (byd != null && ProjectionApps.isProjection(apps.foreground)) {"));
-        assertOrdered(gate, "boolean ontoCompact =", "band < spec.bandPx", "byd.bandInForce != band",
-                "if (!ontoCompact) {", "bandDeferredForProjection = true;", "return true;");
+        assertFalse("no write goes through under a projection app", gate.contains("ontoCompact"));
+        assertOrdered(gate, "byd.writeNeeded(effectiveSpec(), band,",
+                "bandDeferredForProjection = true;", "return true;", "return applyBydNow();");
+        // Following the app in front onto a projection app keeps the park state it arrived with:
+        // the write waits, so cancelling the park would only unpark and repark once it leaves.
+        assertOrdered(body(src, "private void followFront() {"),
+                "if (!ProjectionApps.isProjection(apps.foreground)) cancelPark();", "applyByd(");
         // A restore waits for the app to leave and flushes then, renderer or not; our bar back
         // up supersedes it.
         assertOrdered(body(src, "private void restoreByd(String why) {"),
