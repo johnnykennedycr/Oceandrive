@@ -178,10 +178,16 @@ public class BarHostHideHoldTest {
                 "bydWaits(BarBydDefer.RESTORE, why)", "byd.restore(why, display);");
         assertOrdered(body(src, "private void hideBydForHold(String why) {"),
                 "hiddenForHold = true;", "applyByd(why);");
-        // Hidden with ours away: no band and no park; while held, hidden even in cover mode.
+        // Hidden with ours away: no band and no park; while held, hidden even in cover mode. The spec as applied
+        // is built once (effectiveSpec), so the projection gate's write-needed check and the write itself agree.
+        assertOrdered(body(src, "private BarSpec effectiveSpec() {"),
+                "if (!HIDE_HOLDS.any() || spec.hideByd) return spec;", "BarSpec s = spec.copy();",
+                "s.hideByd = true;", "return s;");
         assertOrdered(body(src, "private boolean applyBydNow() {"),
-                "boolean away = hiddenForHold;", "autoHidden || away ? 0 :", "HIDE_HOLDS.any() && !s.hideByd",
-                "s.hideByd = true;", "byd.apply(s, band, parked && !autoHidden && !away, display);");
+                "boolean away = hiddenForHold;", "autoHidden || away ? 0 :",
+                "byd.apply(effectiveSpec(), band, parked && !autoHidden && !away, display);");
+        assertTrue(body(src, "private boolean applyByd(String why) {")
+                .contains("byd.writeNeeded(effectiveSpec(), band, parked && !autoHidden && !hiddenForHold, display)"));
         // Ours coming back takes over; the waiting write after the camera view keeps the hold too.
         assertTrue(body(src, "private void bringUp() {").contains("hiddenForHold = false;"));
         assertOrdered(body(src, "private final Runnable bydFlush = () -> {"),
