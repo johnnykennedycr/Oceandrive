@@ -619,7 +619,10 @@ class SystemBarController(
             autoHide = if (barCfg.autoHide) BarContract.AUTOHIDE_FULLSCREEN else BarContract.AUTOHIDE_OFF
             edgePx = (28f * density).toInt().coerceAtLeast(16)
             homeShowsNavigation = false
-            compactBand = false
+            // The painter fits the compact band (BYD's own bar's height) over a phone projection
+            // app, whose picture leaves only that strip free: a full-height band there shifts the
+            // picture up by the difference.
+            compactBand = true
             topBar = topGlobalOn
         }
     }

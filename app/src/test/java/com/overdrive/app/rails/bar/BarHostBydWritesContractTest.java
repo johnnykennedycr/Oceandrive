@@ -44,8 +44,7 @@ public class BarHostBydWritesContractTest {
 
         Set<String> nowCallers = new HashSet<>(Arrays.asList(
                 "private boolean applyByd(String why) {",
-                "private final Runnable bydFlush = () -> {",
-                "private void heal(boolean periodic) {")); // after bydWaits, below
+                "private final Runnable bydFlush = () -> {")); // held-hidden branch, projection-guarded below
         for (int i = src.indexOf("applyBydNow();"); i >= 0; i = src.indexOf("applyBydNow();", i + 1)) {
             String method = enclosing(src, i);
             assertTrue("applyBydNow() in " + method, nowCallers.contains(method));
@@ -60,9 +59,10 @@ public class BarHostBydWritesContractTest {
         assertOrdered(body(src, "private void restoreByd(String why) {"),
                 "bydWaits(BarBydDefer.RESTORE, why)", "byd.restore(why, display);");
         assertOrdered(body(src, "private void heal(boolean periodic) {"),
-                "bydWaits(BarBydDefer.APPLY, ", "applyBydNow();");
+                "bydWaits(BarBydDefer.APPLY, ", "applyByd(\"settings changed by someone else\");");
         assertOrdered(body(src, "private BarRepair repairNow(int flags) {"),
-                "if (bydDefer.held())", "byd.restore(\"repair\", display);");
+                "if (bydDefer.held())", "if (ProjectionApps.isProjection(apps.foreground))",
+                "byd.restore(\"repair\", display);");
     }
 
     @Test
@@ -184,6 +184,39 @@ public class BarHostBydWritesContractTest {
         assertTrue(body(src, "private void publish() {").contains("s.heldTaps = heldTaps;"));
         assertTrue(body(src, "private void publish() {").contains("s.nativeMode = nativeMode;"));
         assertTrue(body(src, "private int decideMode(long now) {").contains("publishAndSend();"));
+    }
+
+    @Test
+    public void projectionWritesWaitExceptTheMoveOntoItsCompactBand() throws IOException {
+        String src = read("app/src/main/java/com/overdrive/app/rails/bar/BarHost.java");
+        // The gate covers every phase (the bar coming up over a projection app, no band in force
+        // yet, our bar away), and the one write it lets through is the move onto the compact
+        // band its picture expects.
+        String gate = body(src, "private boolean applyByd(String why) {");
+        assertTrue(gate.contains("if (byd != null && ProjectionApps.isProjection(apps.foreground)) {"));
+        assertOrdered(gate, "boolean ontoCompact =", "band < spec.bandPx", "byd.bandInForce != band",
+                "if (!ontoCompact) {", "bandDeferredForProjection = true;", "return true;");
+        // A restore waits for the app to leave and flushes then, renderer or not; our bar back
+        // up supersedes it.
+        assertOrdered(body(src, "private void restoreByd(String why) {"),
+                "bydWaits(BarBydDefer.RESTORE, why)",
+                "if (journal.held && ProjectionApps.isProjection(apps.foreground)) {",
+                "restoreDeferredForProjection = true;", "byd.restore(why, display);");
+        assertTrue(body(src, "private void onTasksChanged() {").contains("flushRestoreDeferred();"));
+        assertTrue(body(src, "private void onFrontWithoutRenderer(@Nullable String pkg) {")
+                .contains("flushRestoreDeferred();"));
+        assertTrue(body(src, "private void bringUp() {").contains("restoreDeferredForProjection = false;"));
+        // Auto-hide never steps aside over a projection app, settle commit included.
+        assertTrue(body(src, "private void updateAutoHideNow() {")
+                .contains("&& !ProjectionApps.isProjection(apps.foreground);"));
+        assertTrue(body(src, "private final Runnable autoHideCommit = () -> {")
+                .contains("!ProjectionApps.isProjection(apps.foreground)"));
+        // The write that waited for BYD's camera view goes through the same gate, restore included.
+        String flush = body(src, "private final Runnable bydFlush = () -> {");
+        assertOrdered(flush, "if (restore && keepBydHidden()) {",
+                "if (ProjectionApps.isProjection(apps.foreground)) {", "applyBydNow();",
+                "} else if (restore) {", "restoreDeferredForProjection = true;",
+                "byd.restore(why, display);", "applyByd(why);");
     }
 
     // ── Source helpers ───────────────────────────────────────────────────────────────────────────────────────────

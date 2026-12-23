@@ -205,7 +205,8 @@ public class BarHostHideHoldTest {
                 "stopFrontWatch();", "byd.restore(\"core stopping (\" + why + \")\", display);");
         // With no renderer the app in front comes from the tracker, so BYD's camera view still holds writes back.
         assertOrdered(body(src, "private void updateFrontWatch() {"),
-                "hiddenForHold && renderer == null", "ForegroundTracker.addListener(l);");
+                "(hiddenForHold || restoreDeferredForProjection) && renderer == null",
+                "ForegroundTracker.addListener(l);");
         assertTrue(body(src, "private void onFrontWithoutRenderer(@Nullable String pkg) {")
                 .contains("evaluateNativeHold(\"front\");"));
     }

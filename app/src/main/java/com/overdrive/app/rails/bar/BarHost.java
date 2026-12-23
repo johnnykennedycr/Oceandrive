@@ -344,6 +344,9 @@ public final class BarHost {
     private int appliedMargin = -1;
     /** A band change waits for a projection app to leave the front ({@link #applyByd}). */
     private boolean bandDeferredForProjection;
+    /** A restore of BYD's bar waits for a projection app to leave the front ({@link #restoreByd}). */
+    private boolean restoreDeferredForProjection;
+    @Nullable private String restoreDeferredWhy;
     /** carplay: the band of the bar window last laid out ({@link #bandFor}); 0 for the edge strip or none yet. */
     private int windowBand;
     private final BarApps apps = new BarApps();
@@ -945,6 +948,9 @@ public final class BarHost {
         if (systemDied) return;
         // (BYD's bar held hidden for a feature stays hidden until our first frame puts the band in force.)
         hiddenForHold = false;
+        // Our bar coming back supersedes a restore that waited for a projection app to leave.
+        restoreDeferredForProjection = false;
+        restoreDeferredWhy = null;
         updateFrontWatch();
         detectByd();
         readDisplay();
@@ -1079,22 +1085,35 @@ public final class BarHost {
         // A projection app's picture is negotiated once, at the size the display had when it came
         // forward, and its window is laid out under every bar: rewriting the overscan or the policy
         // under it does not renegotiate the picture, it shifts the whole window (up under the top
-        // band, or down and right with a white strip over our bar). So while one is in front and a
-        // band is already in force, any write waits until it leaves ({@link #onTasksChanged}) — not
-        // only a change of band: parking or unparking, a turn of the screen and a new height for
-        // BYD's bar rewrite the overscan at the same band, and used to slip past a band-only check.
+        // band, or down and right with a white strip over our bar). So while one is in front, any
+        // write waits until it leaves ({@link #onTasksChanged}) — not only a change of band:
+        // parking or unparking, a turn of the screen and a new height for BYD's bar rewrite the
+        // overscan at the same band, and used to slip past a band-only check. Whatever the phase:
+        // the bar coming up over it (STARTING, no band in force yet) and a write with our bar
+        // away (held hidden for a feature, heal) wait too, unless the write is the one below.
         // The bar's own window keeps the band in force meanwhile ({@link #layoutBar}), so the strip
         // the picture leaves free stays covered instead of opening a gap above a resized bar.
-        if (phase == BarContract.PHASE_UP && byd != null && byd.bandInForce > 0
-                && ProjectionApps.isProjection(apps.foreground)) {
+        //
+        // The one write that goes at once is the move onto the compact band ({@link #bandFor}):
+        // the picture leaves only BYD's own bar's strip free below it, so a full-height band
+        // inherited from the previous app is itself the shift (the picture sits that much too
+        // high, and stays so across leaving and coming back, since the move never went in).
+        // Writing the compact band puts the reserve where the picture already expects it.
+        if (byd != null && ProjectionApps.isProjection(apps.foreground)) {
             int band = autoHidden || hiddenForHold ? 0 : marginFor(apps.foreground);
+            boolean ontoCompact = !autoHidden && !hiddenForHold && band == bandFor(apps.foreground)
+                    && band < spec.bandPx && byd.bandInForce != band;
             if (byd.writeNeeded(effectiveSpec(), band, parked && !autoHidden && !hiddenForHold, display)) {
-                if (!bandDeferredForProjection) {
-                    log.info("Bar: band " + byd.bandInForce + " -> " + band + " waits while "
-                            + apps.foreground + " is in front (" + why + ")");
+                if (!ontoCompact) {
+                    if (!bandDeferredForProjection) {
+                        log.info("Bar: band " + byd.bandInForce + " -> " + band + " waits while "
+                                + apps.foreground + " is in front (" + why + ")");
+                    }
+                    bandDeferredForProjection = true;
+                    return true;
                 }
-                bandDeferredForProjection = true;
-                return true;
+                log.info("Bar: band " + byd.bandInForce + " -> " + band + " for " + apps.foreground
+                        + " (the strip its picture leaves free; " + why + ")");
             }
         }
         bandDeferredForProjection = false;
@@ -1111,6 +1130,9 @@ public final class BarHost {
 
     /** {@link #applyByd} now, whatever holds the bar away. */
     private boolean applyBydNow() {
+        // Our band going in supersedes a restore that waited for a projection app to leave.
+        restoreDeferredForProjection = false;
+        restoreDeferredWhy = null;
         // Held hidden with ours away: no band and no park. While a feature holds it, it is hidden even in cover mode.
         boolean away = hiddenForHold;
         int band = autoHidden || away ? 0 : marginFor(apps.foreground);
@@ -1140,7 +1162,54 @@ public final class BarHost {
         hiddenForHold = false;
         updateFrontWatch();
         if (bydWaits(BarBydDefer.RESTORE, why)) return;
+        // Restoring rewrites the overscan and the policy like any write: under a projection app's
+        // negotiated picture it shifts the window, so it waits for the app to leave
+        // ({@link #flushRestoreDeferred}), the front watch hearing it go even with no renderer.
+        // Core stopping and power off restore at once still: the picture is going with them.
+        if (journal.held && ProjectionApps.isProjection(apps.foreground)) {
+            if (!restoreDeferredForProjection) {
+                log.info("Bar: restoring BYD's bar waits while " + apps.foreground
+                        + " is in front (" + why + ")");
+            }
+            restoreDeferredForProjection = true;
+            restoreDeferredWhy = why;
+            updateFrontWatch();
+            return;
+        }
+        restoreDeferredForProjection = false;
+        restoreDeferredWhy = null;
         byd.restore(why, display);
+    }
+
+    /**
+     * The restore that waited for a projection app, once it has left the front; dropped instead
+     * when our bar is back up meanwhile (its band supersedes the restore). State thread.
+     */
+    private void flushRestoreDeferred() {
+        if (!restoreDeferredForProjection || ProjectionApps.isProjection(apps.foreground)) return;
+        String why = restoreDeferredWhy != null ? restoreDeferredWhy : "projection left";
+        restoreDeferredForProjection = false;
+        restoreDeferredWhy = null;
+        if (spec.enabled && (phase == BarContract.PHASE_UP || phase == BarContract.PHASE_STARTING)) {
+            updateFrontWatch();
+            return;
+        }
+        restoreByd(why);
+        publishAndSend();
+    }
+
+    /**
+     * A band write that waited for a projection app while our bar was away for a feature hold
+     * (BYD's bar held hidden, no band): once the app leaves it goes in; with our bar up,
+     * {@link #onTasksChanged} flushes it instead. State thread.
+     */
+    private void flushBandDeferredAway() {
+        if (!bandDeferredForProjection || !hiddenForHold
+                || phase == BarContract.PHASE_UP || phase == BarContract.PHASE_STARTING
+                || ProjectionApps.isProjection(apps.foreground)) return;
+        bandDeferredForProjection = false;
+        applyByd("projection left");
+        publishAndSend();
     }
 
     /** Our bar is away while a feature holds BYD's bar hidden: hidden it stays, with no band. */
@@ -1183,9 +1252,12 @@ public final class BarHost {
         publish();
     }
 
-    /** Watches the app in front while BYD's bar is held hidden with no renderer; stops otherwise. State thread. */
+    /**
+     * Watches the app in front while BYD's bar is held hidden, or its restore waits for a
+     * projection app to leave, with no renderer; stops otherwise. State thread.
+     */
     private void updateFrontWatch() {
-        boolean want = hiddenForHold && renderer == null && !ended;
+        boolean want = (hiddenForHold || restoreDeferredForProjection) && renderer == null && !ended;
         if (want == (frontWatch != null)) return;
         if (!want) {
             stopFrontWatch();
@@ -1209,6 +1281,8 @@ public final class BarHost {
         apps.foreground = pkg;
         topWindowPkg = null;
         evaluateNativeHold("front");
+        flushRestoreDeferred();
+        flushBandDeferredAway();
     }
 
     /**
@@ -1249,25 +1323,44 @@ public final class BarHost {
                 + waited + " s; latest: " + why + ")";
         byd.wroteLast = false;
         if (restore && keepBydHidden()) {
-            // Held hidden for a feature: hidden it stays (with ours away, no band).
+            // Held hidden for a feature: hidden it stays (with ours away, no band). Under a
+            // projection app even that waits: it rewrites the overscan under the picture.
             hiddenForHold = phase != BarContract.PHASE_UP;
+            if (ProjectionApps.isProjection(apps.foreground)) {
+                bandDeferredForProjection = true;
+                log.info("Bar: the write that waited for BYD's camera view waits while "
+                        + apps.foreground + " is in front");
+                updateFrontWatch();
+                publishAndSend();
+                return;
+            }
             applyBydNow();
             updateFrontWatch();
         } else if (restore) {
-            // (An apply that waited for a bar that is down since: BYD's bar back instead.)
+            // (An apply that waited for a bar that is down since: BYD's bar back instead.) Under a
+            // projection app the restore waits for it to leave, like {@link #restoreByd}; the cap
+            // and bound writes still go at once, BYD's camera view being what is in front then.
             hiddenForHold = false;
+            if (journal.held && by == BarBydDefer.BY_HOLD_END
+                    && ProjectionApps.isProjection(apps.foreground)) {
+                restoreDeferredForProjection = true;
+                restoreDeferredWhy = why;
+                log.info("Bar: restoring BYD's bar waits while " + apps.foreground
+                        + " is in front (" + why + ")");
+                updateFrontWatch();
+                publishAndSend();
+                return;
+            }
             updateFrontWatch();
             if (journal.held) byd.restore(why, display);
-        } else if (byd.bandInForce > 0 && ProjectionApps.isProjection(apps.foreground)) {
-            // The camera view went, a projection app is in front now: its picture keeps the band
-            // in force and the write waits for it to leave instead ({@link #applyByd}).
-            bandDeferredForProjection = true;
-            log.info("Bar: the write that waited for BYD's camera view waits while "
-                    + apps.foreground + " is in front");
-            publishAndSend();
-            return;
         } else {
-            applyBydNow();
+            // Through the gate: a projection app in front now keeps its picture's geometry, the
+            // move onto its compact band excepted ({@link #applyByd}).
+            applyByd(why);
+            if (bandDeferredForProjection) {
+                publishAndSend();
+                return;
+            }
             updatePark();
         }
         // (lv2-reverseshown: said after the write, so a car log tells one that found nothing to change: ours shown over
@@ -1681,9 +1774,11 @@ public final class BarHost {
             return;
         }
         // The climate panel doesn't count: it opens over a fullscreen app with the bar revealed, so the app keeps the
-        // whole screen and never relayouts behind the panel.
+        // whole screen and never relayouts behind the panel. A projection app never auto-hides
+        // either: its picture leaves only BYD's bar's strip free, so our bar stepping aside opens
+        // a white strip over it (and the band write that goes with hiding shifts the picture).
         boolean eligible = spec.autoHide == BarContract.AUTOHIDE_FULLSCREEN && !apps.foregroundHome
-                && !isLauncher(apps.foreground);
+                && !isLauncher(apps.foreground) && !ProjectionApps.isProjection(apps.foreground);
         boolean want;
         long now = SystemClock.uptimeMillis();
         if (!eligible) {
@@ -1778,7 +1873,9 @@ public final class BarHost {
     private final Runnable autoHideCommit = () -> {
         if (!hidePending) return;
         hidePending = false;
-        if (phase == BarContract.PHASE_UP && !autoHidden) setAutoHidden(true, "auto-hide on");
+        // A projection app that came forward during the settle keeps the bar (see updateAutoHideNow).
+        if (phase == BarContract.PHASE_UP && !autoHidden
+                && !ProjectionApps.isProjection(apps.foreground)) setAutoHidden(true, "auto-hide on");
     };
 
     private void setAutoHidden(boolean want, String why) {
@@ -2463,6 +2560,9 @@ public final class BarHost {
         sendApps();
         evaluateNativeHold("front");
         updateAutoHide();
+        // A restore that waited for a projection app goes in once it has left, bar up or not.
+        flushRestoreDeferred();
+        flushBandDeferredAway();
         if (phase == BarContract.PHASE_UP) {
             heal(false);
             // A new app in front may have its own bottom margin (the setting is read again too: it is edited in the
@@ -2650,20 +2750,11 @@ public final class BarHost {
             lastHealAt = now;
             // (While BYD's camera view holds the bar away, the band goes back with the rest once it has closed.)
             if (bydWaits(BarBydDefer.APPLY, "settings changed by someone else")) return;
-            // Over a projection app the band goes back once it leaves, like every other write
-            // ({@link #applyByd}): putting it back under its negotiated picture shifts the picture.
-            if (phase == BarContract.PHASE_UP && byd != null && byd.bandInForce > 0
-                    && ProjectionApps.isProjection(apps.foreground)) {
-                if (!bandDeferredForProjection) {
-                    log.info("Bar: BYD's bar settings changed by someone else; putting the band back waits while "
-                            + apps.foreground + " is in front");
-                }
-                bandDeferredForProjection = true;
-                return;
-            }
             log.warn("Bar: BYD's bar settings changed by someone else (policy_control \"" + policy + "\", overscan "
                     + o.toShortString() + "); putting the band back" + (periodic ? " (periodic check)" : ""));
-            applyBydNow();
+            // Through the gate, like every write: over a projection app it waits for it to leave
+            // (the move onto its compact band excepted), starting or with no band in force too.
+            applyByd("settings changed by someone else");
             publishAndSend();
         } catch (Throwable ignored) {
             // The next check tries again.
@@ -2923,6 +3014,12 @@ public final class BarHost {
             // A repair rewrites display 0 several times: never under BYD's camera view.
             log.info("Bar: repair refused while " + (holdPkg != null ? holdPkg + " is up" : "the car is in R"));
             return BarRepair.of(BarContract.REPAIR_FAILED, 0, 0, "BYD's camera view is up; repair once it has closed");
+        }
+        if (ProjectionApps.isProjection(apps.foreground)) {
+            // Nor under a projection app's negotiated picture: every rewrite shifts it.
+            log.info("Bar: repair refused while " + apps.foreground + " is in front");
+            return BarRepair.of(BarContract.REPAIR_FAILED, 0, 0,
+                    "Android Auto or CarPlay is up; repair once it has closed");
         }
         boolean wasUp = phase == BarContract.PHASE_UP;
         // Our own band is legitimate: take it down quietly, look for what others left, then put ours back.
