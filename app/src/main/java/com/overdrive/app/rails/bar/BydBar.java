@@ -211,6 +211,33 @@ final class BydBar {
         return true;
     }
 
+    /**
+     * Whether {@link #apply} with these arguments would write to display 0 (policy_control or the overscan), without
+     * writing anything. The band alone does not say: parking or unparking, a turn of the screen and a new height for
+     * BYD's bar all rewrite the overscan at the same band. Unreadable, or nothing journaled yet: true, so the caller
+     * that must not write under the app in front waits.
+     */
+    boolean writeNeeded(BarSpec spec, int band, boolean park, Display display) {
+        if (!journal.held) return true;
+        String policyNow;
+        Rect overscanNow = new Rect();
+        try {
+            policyNow = BarSystem.globalGet(BarSystem.POLICY_CONTROL);
+            BarSystem.overscanOf(display, overscanNow);
+        } catch (Throwable unreadable) {
+            return true;
+        }
+        // Someone else rewrote policy_control under ours: apply adopts theirs as the original, a write of its own.
+        if (journal.policyTouched && policyNow != null && !policyNow.equals(journal.policyApplied)) return true;
+        boolean parks = park && parkable(band);
+        boolean hide = !parks && spec.hideByd && kind != BarContract.BYD_OTHER && kind != BarContract.BYD_NONE;
+        String policyTarget = hide ? withNavigationHidden(journal.policyOriginal) : journal.policyOriginal;
+        int extra = hide || kind != BarContract.BYD_NAVIGATION_BAR ? band : Math.max(0, band - heightPx);
+        Rect overscanTarget = BarOverscan.withBand(journal.overscanOriginal, extra,
+                BarOverscan.rotationOf(display));
+        return !eq(policyNow, policyTarget) || !overscanNow.equals(overscanTarget);
+    }
+
     /** Writes the journaled originals back and verifies them; then clears the journal and disarms the switch. */
     boolean restore(String reason, Display display) {
         wroteLast = journal.held && (journal.policyTouched || journal.overscanTouched);
