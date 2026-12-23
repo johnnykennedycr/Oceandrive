@@ -4311,6 +4311,7 @@
     "download_all": "Download all",
     "downloading": "Downloading…",
     "download_started": "Download started",
+    "download_saved": "Saved to {path}",
     "download_failed": "Download failed",
     "uploading": "Uploading…",
     "upload_failed": "Upload failed",

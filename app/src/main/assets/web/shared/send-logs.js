@@ -86,12 +86,52 @@
         try { return decodeURIComponent(m[1].replace(/"/g, '')); } catch (e) { return m[1]; }
     }
 
+    // In the app WebView a blob <a download> is silently dropped (there is
+    // no DownloadListener), so the old "Download started" toast lied and
+    // nothing was saved on the head unit. The native bridge fetches the
+    // same loopback URL and writes it to Download/OverDrive/, returning the
+    // saved absolute path, or '' when the write failed. Desktop browsers
+    // have no bridge and keep the blob path below.
+    function bridgeAvailable() {
+        return !!(window.AndroidBridge && typeof AndroidBridge.downloadToFile === 'function');
+    }
+    function bridgeDownload(path, filename) {
+        try {
+            return AndroidBridge.downloadToFile('http://127.0.0.1:8080' + path, filename) || '';
+        } catch (e) { return ''; }
+    }
+    function todayStamp() {
+        var d = new Date();
+        function pad(n) { return (n < 10 ? '0' : '') + n; }
+        return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+    }
+    function savedToast(path) {
+        toast(t('logs.download_saved', 'Saved to {path}').replace('{path}', path), 'success');
+    }
+    // Runs the blocking bridge call off the click handler so the busy
+    // label paints first; always restores the button and reports the real
+    // outcome (exact path, or failure) instead of "Download started".
+    function runBridgeDownload(btn, oldLabel, path, filename) {
+        setTimeout(function () {
+            var saved = bridgeDownload(path, filename);
+            btn.className = 'diag-btn';
+            btn.textContent = oldLabel;
+            if (saved) savedToast(saved);
+            else toast(t('logs.download_failed', 'Download failed'), 'error');
+        }, 0);
+    }
+
     function downloadDaemon(btn, key) {
         if (btn.className.indexOf('busy') >= 0) return;
         var oldLabel = btn.textContent;
         btn.className = 'diag-btn busy';
         btn.textContent = t('logs.downloading', 'Downloading…');
         var url = '/api/logs/download?daemon=' + encodeURIComponent(key);
+        if (bridgeAvailable()) {
+            runBridgeDownload(btn, oldLabel, url,
+                'overdrive-' + key + '-log-' + todayStamp() + '.txt');
+            return;
+        }
         fetch(url, { method: 'GET', credentials: 'same-origin' })
             .then(function (r) {
                 return r.text().then(function (txt) {
@@ -131,6 +171,11 @@
         var oldLabel = btn.textContent;
         btn.className = 'diag-btn busy';
         btn.textContent = t('logs.downloading', 'Downloading…');
+        if (bridgeAvailable()) {
+            runBridgeDownload(btn, oldLabel, '/api/logs/download-all',
+                'overdrive-logs-' + todayStamp() + '.zip');
+            return;
+        }
         fetch('/api/logs/download-all', { method: 'GET', credentials: 'same-origin' })
             .then(function (r) {
                 var contentType = r.headers && r.headers.get ? (r.headers.get('Content-Type') || '') : '';

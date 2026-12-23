@@ -225,6 +225,45 @@ public class BarHostBydWritesContractTest {
                 "byd.restore(why, display);", "applyByd(why);");
     }
 
+    @Test
+    public void staleGeometryIsNormalizedOnceOffProjectionThroughTheGate() throws IOException {
+        String src = read("app/src/main/java/com/overdrive/app/rails/bar/BarHost.java");
+        // A geometry left over from a projection app (or inherited from a previous core) is compared with the
+        // target itself and rewritten only when it diverges: never under a projection app, only with the
+        // journal held, and through applyByd's gate like every other write (no direct display write here).
+        String normalize = body(src, "private boolean normalizeGeometry(String why) {");
+        assertOrdered(normalize, "if (!journal.held) return true;",
+                "if (ProjectionApps.isProjection(apps.foreground)) return false;",
+                "byd.writeNeeded(effectiveSpec(), band, parked && !autoHidden && !hiddenForHold, display)",
+                "log.info(\"Bar: normalizing geometry (\"",
+                "applyByd(\"normalizing geometry: \" + why);");
+        assertFalse(normalize.contains("byd.apply("));
+        assertFalse(normalize.contains("byd.restore("));
+        assertFalse(normalize.contains("BarSystem.setOverscan"));
+        assertFalse(normalize.contains("BarSystem.globalPut"));
+        // Armed at core start only when the journal (and its geometry) was inherited, settled at the first
+        // bar-up; a projection app in front then keeps it armed for its leaving.
+        assertTrue(body(src, "private void init() {").contains("normalizeGeometryOnUp = journal.held;"));
+        assertOrdered(body(src, "private void onDrawn(int surface, int generation) {"),
+                "applyByd(\"bar up\")",
+                "if (normalizeGeometryOnUp && normalizeGeometry(\"core start\")) normalizeGeometryOnUp = false;",
+                "updatePark();");
+        // Leaving a projection app normalizes even when no write was marked deferred, bar up or away-held,
+        // with or without a renderer; entering one never does.
+        assertOrdered(body(src, "private void onTasksChanged() {"),
+                "boolean wasProjection = ProjectionApps.isProjection(apps.foreground);",
+                "readTasks();",
+                "applyByd(\"projection left\");",
+                "wasProjection && !ProjectionApps.isProjection(apps.foreground)",
+                "normalizeGeometry(\"projection left\")",
+                "updatePark();");
+        assertOrdered(body(src, "private void onFrontWithoutRenderer(@Nullable String pkg) {"),
+                "boolean wasProjection = ProjectionApps.isProjection(apps.foreground);",
+                "flushBandDeferredAway();",
+                "wasProjection && !ProjectionApps.isProjection(apps.foreground)",
+                "normalizeGeometry(\"projection left\")");
+    }
+
     // ── Source helpers ───────────────────────────────────────────────────────────────────────────────────────────
 
     /** The declaration (at four spaces' indent) that holds {@code index}, trimmed. */

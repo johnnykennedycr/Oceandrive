@@ -188,6 +188,14 @@ public class BarHostHideHoldTest {
                 "byd.apply(effectiveSpec(), band, parked && !autoHidden && !away, display);");
         assertTrue(body(src, "private boolean applyByd(String why) {")
                 .contains("byd.writeNeeded(effectiveSpec(), band, parked && !autoHidden && !hiddenForHold, display)"));
+        // Normalizing a stale geometry targets the same state the gate would write: away-held, hidden with no
+        // band and no park; and it never writes under a projection app.
+        assertOrdered(body(src, "private boolean normalizeGeometry(String why) {"),
+                "if (ProjectionApps.isProjection(apps.foreground)) return false;",
+                "phase != BarContract.PHASE_UP && !hiddenForHold",
+                "int band = autoHidden || hiddenForHold ? 0 : marginFor(apps.foreground);",
+                "byd.writeNeeded(effectiveSpec(), band, parked && !autoHidden && !hiddenForHold, display)",
+                "applyByd(\"normalizing geometry: \" + why);");
         // Ours coming back takes over; the waiting write after the camera view keeps the hold too.
         assertTrue(body(src, "private void bringUp() {").contains("hiddenForHold = false;"));
         assertOrdered(body(src, "private final Runnable bydFlush = () -> {"),

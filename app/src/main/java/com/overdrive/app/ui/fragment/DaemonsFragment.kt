@@ -38,6 +38,8 @@ import com.overdrive.app.ui.daemon.WireGuardSettingsDialog
 import com.overdrive.app.ui.util.QrCodeGenerator
 import com.overdrive.app.util.DaemonHttpClient
 import org.json.JSONObject
+import java.io.File
+import java.io.IOException
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 
@@ -1022,17 +1024,20 @@ class DaemonsFragment : Fragment() {
                                 clipData = android.content.ClipData.newRawUri(null, uri)
                             }
 
-                            // Also save a copy to the public Download/OceanDrive
-                            // folder: on the head unit the share sheet may only
-                            // offer a browser, which opens the log as a page
-                            // instead of saving/sending it. The dialog shows
-                            // where the copy landed (or that saving failed) and
-                            // still offers the unchanged share sheet. Off the
-                            // UI thread: MediaStore IPC plus a ~1-2MB write.
+                            // Also save a copy the user can pick up from the
+                            // file manager: on the head unit the share sheet
+                            // may only offer a browser, which opens the log
+                            // as a page instead of saving/sending it. The
+                            // save tries several locations, verifies the
+                            // bytes landed, and the dialog says exactly
+                            // where the copy is — or why every location
+                            // failed — and still offers the share sheet. Off
+                            // the UI thread: MediaStore IPC plus a ~1-2MB
+                            // write.
                             Thread {
-                                val publicPath = saveLogToPublicDownloads(ctx, fileName, exportText)
+                                val result = saveLogCopy(ctx, fileName, exportText)
                                 handler.post {
-                                    showLogSavedDialog(ctx, localizedName, publicPath) {
+                                    showLogSavedDialog(ctx, localizedName, result) {
                                         startActivity(android.content.Intent.createChooser(shareIntent, ctx.getString(R.string.log_share_chooser, localizedName)))
                                     }
                                 }
@@ -1054,33 +1059,60 @@ class DaemonsFragment : Fragment() {
         )
     }
 
+    /** Outcome of [saveLogCopy]: verified path+size, or every attempt's error. */
+    private data class LogSaveResult(
+        val savedPath: String?,
+        val sizeBytes: Long,
+        val errors: List<String>
+    )
+
     /**
-     * Dialog after a log export: shows where the public copy was saved so it
-     * can be picked up from the file manager, and offers the share sheet.
-     * A failed public save ([publicPath] null) is reported here instead of
-     * blocking the share.
+     * Dialog after a log export: shows exactly where the verified copy was
+     * saved so it can be picked up from the file manager, or — when no
+     * location worked — the error from every attempt, so a failure is never
+     * silent or generic. The share sheet is offered either way.
      */
     private fun showLogSavedDialog(
         ctx: Context,
         localizedName: String,
-        publicPath: String?,
+        result: LogSaveResult,
         onShare: () -> Unit
     ) {
-        if (!isAdded) {
-            // Fragment left while the log was being fetched; the copy is
-            // already saved, so at least toast where it went.
-            val message = if (publicPath != null) {
-                ctx.getString(R.string.logs_saved_to_downloads, publicPath)
+        val savedPath = result.savedPath
+        val message = buildString {
+            if (savedPath != null) {
+                append(
+                    ctx.getString(
+                        R.string.logs_saved_to_verified,
+                        savedPath,
+                        result.sizeBytes
+                    )
+                )
+                if (result.errors.isNotEmpty()) {
+                    // A fallback location won; say why the preferred ones
+                    // did not, so "not in Download/OceanDrive" is explained.
+                    append("\n\n")
+                    append(
+                        ctx.getString(
+                            R.string.logs_save_earlier_attempts_failed,
+                            result.errors.joinToString("\n")
+                        )
+                    )
+                }
             } else {
-                ctx.getString(R.string.logs_save_to_downloads_failed)
+                append(
+                    ctx.getString(
+                        R.string.logs_save_all_failed,
+                        result.errors.joinToString("\n")
+                    )
+                )
             }
+        }
+        if (!isAdded) {
+            // Fragment left while the log was being fetched/saved; the copy
+            // (or the failure detail) still has to reach the user somehow.
             Toast.makeText(ctx, message, Toast.LENGTH_LONG).show()
             return
-        }
-        val message = if (publicPath != null) {
-            getString(R.string.logs_saved_to_downloads, publicPath)
-        } else {
-            getString(R.string.logs_save_to_downloads_failed)
         }
         com.google.android.material.dialog.MaterialAlertDialogBuilder(ctx, R.style.Theme_Overdrive_M3_Dialog)
             .setIcon(R.drawable.ic_download_log)
@@ -1092,26 +1124,119 @@ class DaemonsFragment : Fragment() {
     }
 
     /**
-     * Save [text] as Download/OceanDrive/[fileName], returning the
-     * user-visible path, or null on failure (never throws, so the caller can
-     * still offer the share sheet). MediaStore first on API 29+ — no new
-     * permission, same pending-row pattern as the developer-tools APK export
-     * — then a direct public-dir write, which covers older head units and
-     * any MediaStore refusal; the app already holds legacy external-storage
-     * access and the backup export writes to a public folder the same way.
+     * Save [text] as [fileName], trying public locations in order and
+     * verifying the bytes actually landed before calling it saved:
+     *
+     * 1. Direct write to Download/OceanDrive — targetSdk 25 +
+     *    requestLegacyExternalStorage keeps the legacy path working on
+     *    Android 10 head units (DiLink 3.0) when WRITE_EXTERNAL_STORAGE is
+     *    granted, and this is the folder the user is told to look in.
+     * 2. MediaStore Downloads (API 29+) — no permission needed, but the OEM
+     *    MediaProvider on some head units accepts the insert without the
+     *    file becoming visible, so it is only trusted after a size check,
+     *    and only after the direct write has had its chance.
+     * 3. The app-specific external folder (Android/data/<pkg>/files) — no
+     *    permission needed on any API level, still reachable from a file
+     *    manager / USB.
+     * 4. Direct write to the Download root — covers a blocked/uncreatable
+     *    OceanDrive subfolder.
+     *
+     * Every failed attempt contributes "location: ExceptionClass: message"
+     * to [LogSaveResult.errors]; nothing is swallowed. Never throws, so the
+     * caller can always still offer the share sheet.
      */
-    private fun saveLogToPublicDownloads(ctx: Context, fileName: String, text: String): String? {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            saveLogViaMediaStore(ctx, fileName, text)?.let { return it }
+    private fun saveLogCopy(ctx: Context, fileName: String, text: String): LogSaveResult {
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        val errors = mutableListOf<String>()
+
+        fun attempt(labelRes: Int, block: () -> Pair<String, Long>): LogSaveResult? {
+            return try {
+                val (path, size) = block()
+                LogSaveResult(path, size, errors.toList())
+            } catch (e: Exception) {
+                val detail = e.message?.takeIf { it.isNotBlank() } ?: "(no message)"
+                errors.add("${ctx.getString(labelRes)}: ${e.javaClass.simpleName}: $detail")
+                null
+            }
         }
-        return saveLogToPublicDownloadsDir(fileName, text)
+
+        attempt(R.string.logs_save_attempt_download_oceandrive) {
+            writeLogFile(File(publicDownloadsDir(), "OceanDrive"), fileName, bytes)
+        }?.let { return it }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            attempt(R.string.logs_save_attempt_mediastore) {
+                saveLogViaMediaStore(ctx, fileName, bytes)
+            }?.let { return it }
+        } else {
+            errors.add(
+                "${ctx.getString(R.string.logs_save_attempt_mediastore)}: " +
+                    ctx.getString(
+                        R.string.logs_save_attempt_requires_android10,
+                        Build.VERSION.SDK_INT
+                    )
+            )
+        }
+
+        attempt(R.string.logs_save_attempt_app_folder) {
+            val dir = ctx.getExternalFilesDir(null)
+                ?: throw IOException("app external files directory unavailable")
+            writeLogFile(dir, fileName, bytes)
+        }?.let { return it }
+
+        attempt(R.string.logs_save_attempt_download_root) {
+            writeLogFile(publicDownloadsDir(), fileName, bytes)
+        }?.let { return it }
+
+        return LogSaveResult(null, 0L, errors.toList())
     }
 
+    @Suppress("DEPRECATION")
+    private fun publicDownloadsDir(): File =
+        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            ?: throw IOException("public Downloads directory unavailable")
+
+    /**
+     * Write [bytes] to [dir]/[fileName] and verify the file exists with the
+     * full expected size. Returns absolute path to verified size.
+     */
+    private fun writeLogFile(dir: File, fileName: String, bytes: ByteArray): Pair<String, Long> {
+        if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) {
+            throw IOException("could not create directory ${dir.absolutePath}")
+        }
+        val out = File(dir, fileName)
+        out.writeBytes(bytes)
+        val size = out.length()
+        if (!out.isFile || size <= 0L) {
+            throw IOException("verification failed: ${out.absolutePath} missing or empty")
+        }
+        if (size != bytes.size.toLong()) {
+            throw IOException(
+                "verification failed: expected ${bytes.size} bytes, " +
+                    "found $size in ${out.absolutePath}"
+            )
+        }
+        return out.absolutePath to size
+    }
+
+    /**
+     * MediaStore Downloads insert (pending-row pattern, same as the
+     * developer-tools APK export), then publish and verify: query SIZE /
+     * RELATIVE_PATH / DISPLAY_NAME, and if SIZE is missing or zero, open the
+     * item and count the bytes. Any failure deletes the pending row so no
+     * invisible/partial item lingers, and rethrows for the caller's error
+     * list. Returns the absolute path (storage root + relative path + real
+     * display name, since MediaStore may rename on a clash) to verified size.
+     */
     @RequiresApi(Build.VERSION_CODES.Q)
-    private fun saveLogViaMediaStore(ctx: Context, fileName: String, text: String): String? {
+    private fun saveLogViaMediaStore(
+        ctx: Context,
+        fileName: String,
+        bytes: ByteArray
+    ): Pair<String, Long> {
         val resolver = ctx.contentResolver
         var pendingUri: Uri? = null
-        return try {
+        try {
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
                 put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
@@ -1122,67 +1247,68 @@ class DaemonsFragment : Fragment() {
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
             val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                ?: return null
+                ?: throw IOException("MediaStore insert returned null")
             pendingUri = uri
             val output = resolver.openOutputStream(uri, "w")
-                ?: throw IllegalStateException("destination unavailable")
-            output.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+                ?: throw IOException("MediaStore openOutputStream returned null")
+            output.use {
+                it.write(bytes)
+                it.flush()
+            }
             val publish = ContentValues().apply {
                 put(MediaStore.MediaColumns.IS_PENDING, 0)
             }
             if (resolver.update(uri, publish, null, null) != 1) {
-                throw IllegalStateException("publish failed")
+                throw IOException("MediaStore publish (IS_PENDING=0) updated no row")
             }
-            // MediaStore may rename on a name clash; report the real name.
-            mediaStoreDisplayPath(ctx, uri) ?: "Download/OceanDrive/$fileName"
-        } catch (_: Exception) {
-            // Remove the pending row so no invisible/partial item lingers;
-            // the caller falls back to a direct write.
-            pendingUri?.let { runCatching { resolver.delete(it, null, null) } }
-            null
-        }
-    }
 
-    /** "Download/OceanDrive/<actual name>" for a published MediaStore item. */
-    @RequiresApi(Build.VERSION_CODES.Q)
-    private fun mediaStoreDisplayPath(ctx: Context, uri: Uri): String? {
-        return try {
-            ctx.contentResolver.query(
+            var size = -1L
+            var relativePath: String? = null
+            var displayName: String? = null
+            resolver.query(
                 uri,
                 arrayOf(
+                    MediaStore.MediaColumns.SIZE,
                     MediaStore.MediaColumns.RELATIVE_PATH,
                     MediaStore.MediaColumns.DISPLAY_NAME
                 ),
                 null, null, null
             )?.use { cursor ->
-                if (!cursor.moveToFirst()) return@use null
-                val relativePath = cursor.getString(0)?.trim('/')?.takeIf { it.isNotEmpty() }
-                val displayName = cursor.getString(1)?.takeIf { it.isNotEmpty() }
-                when {
-                    relativePath != null && displayName != null -> "$relativePath/$displayName"
-                    displayName != null -> "Download/OceanDrive/$displayName"
-                    else -> null
+                if (cursor.moveToFirst()) {
+                    if (!cursor.isNull(0)) size = cursor.getLong(0)
+                    relativePath = cursor.getString(1)
+                    displayName = cursor.getString(2)
                 }
             }
-        } catch (_: Exception) {
-            null
-        }
-    }
+            if (size <= 0L) {
+                // SIZE can lag/be absent on OEM providers; count for real.
+                val input = resolver.openInputStream(uri)
+                    ?: throw IOException("verification failed: MediaStore item unreadable")
+                size = input.use { stream ->
+                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                    var total = 0L
+                    while (true) {
+                        val read = stream.read(buffer)
+                        if (read < 0) break
+                        total += read
+                    }
+                    total
+                }
+            }
+            if (size <= 0L) {
+                throw IOException("verification failed: MediaStore item is empty")
+            }
 
-    /** Direct write to the public Download/OceanDrive folder. */
-    private fun saveLogToPublicDownloadsDir(fileName: String, text: String): String? {
-        return try {
+            val relative = relativePath?.trim('/')?.takeIf { it.isNotEmpty() }
+                ?: "${Environment.DIRECTORY_DOWNLOADS}/OceanDrive"
+            val name = displayName?.takeIf { it.isNotEmpty() } ?: fileName
             @Suppress("DEPRECATION")
-            val downloads = Environment.getExternalStoragePublicDirectory(
-                Environment.DIRECTORY_DOWNLOADS
-            )
-            val dir = java.io.File(downloads, "OceanDrive")
-            if (!dir.isDirectory && !dir.mkdirs()) return null
-            val out = java.io.File(dir, fileName)
-            out.writeText(text, Charsets.UTF_8)
-            out.absolutePath
-        } catch (_: Exception) {
-            null
+            val root = Environment.getExternalStorageDirectory()?.absolutePath
+            val path = if (root != null) "$root/$relative/$name" else "$relative/$name"
+            return path to size
+        } catch (e: Exception) {
+            pendingUri?.let { runCatching { resolver.delete(it, null, null) } }
+            throw e
         }
     }
 }

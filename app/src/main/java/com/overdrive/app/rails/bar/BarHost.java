@@ -344,6 +344,12 @@ public final class BarHost {
     private int appliedMargin = -1;
     /** A band change waits for a projection app to leave the front ({@link #applyByd}). */
     private boolean bandDeferredForProjection;
+    /**
+     * Core started with the journal held: the geometry in force was inherited (a previous core may have written a
+     * band for another app, a projection app's compact band say), so it is checked against the target once our bar
+     * is first up ({@link #normalizeGeometry}); stays armed while a projection app is in front.
+     */
+    private boolean normalizeGeometryOnUp;
     /** A restore of BYD's bar waits for a projection app to leave the front ({@link #restoreByd}). */
     private boolean restoreDeferredForProjection;
     @Nullable private String restoreDeferredWhy;
@@ -532,6 +538,10 @@ public final class BarHost {
         spec.autoHide = journal.spec.autoHide;
         spec.edgePx = journal.spec.edgePx;
         byd = new BydBar(journal, deadman, log);
+        // Geometry inherited with the journal (whatever band a previous core left in force) is normalized once
+        // our bar is up and no projection app is in front, not here: BYD's bar is measured and the spec is only
+        // the journal's hint until a launcher attaches, so the target is not known yet.
+        normalizeGeometryOnUp = journal.held;
         tasks = new BarTasks(state, this::onTasksChanged, this::onTasksEarly, log);
         screenOff = new BarScreenOff(context, state, tasks, log);
         ui.post(() -> windows = new BarWindows(context, sink));
@@ -1069,6 +1079,9 @@ public final class BarHost {
                 : bydDefer.waiting() ? "up; BYD's bar waits for its camera view" : "up");
         evaluateNativeHold("bar up"); // dock-native: came up over BYD's camera view, or in R: away again at once
         updateAutoHide();
+        // Core start's inherited geometry, once: the apply above already put the target in force unless it had
+        // to wait (a projection app in front, BYD's camera view), and this settles what is left of it.
+        if (normalizeGeometryOnUp && normalizeGeometry("core start")) normalizeGeometryOnUp = false;
         updatePark();
         publishAndSend();
         state.removeCallbacks(verify);
@@ -1205,6 +1218,41 @@ public final class BarHost {
         publishAndSend();
     }
 
+    /**
+     * Puts the geometry in force back on the target for the app in front, once, when it has drifted from it: a
+     * band written for another app and never taken back (a projection app's compact band left in force after it
+     * left, inherited from a previous core at start) shows as a strip of the picture's background over our bar,
+     * and nothing else notices — {@link #heal} compares against what the journal says we applied, so a wrong
+     * geometry we journaled ourselves looks healthy to it, and the deferred flush only runs for a write that was
+     * marked waiting while a projection app was in front. So at core start's first bar-up and on a projection app
+     * leaving, the state in force is compared with the target itself ({@link BydBar#writeNeeded}: policy and
+     * overscan, parking included) and rewritten through the gate only when it diverges. Never under a projection
+     * app, and only with the journal held (the originals are what make the target safe to write; without them a
+     * stray overscan is Repair's, not this). True when settled — nothing diverged, or the write went (or waits
+     * for BYD's camera view through the gate); false while a projection app is in front or our bar is neither up
+     * nor away-held, so the caller keeps it armed for the next eligible moment. State thread.
+     */
+    private boolean normalizeGeometry(String why) {
+        if (ended || systemDied || byd == null || display == null) return true;
+        if (!journal.held) return true;
+        if (ProjectionApps.isProjection(apps.foreground)) return false;
+        if (phase != BarContract.PHASE_UP && !hiddenForHold) return false;
+        int band = autoHidden || hiddenForHold ? 0 : marginFor(apps.foreground);
+        if (!byd.writeNeeded(effectiveSpec(), band, parked && !autoHidden && !hiddenForHold, display)) return true;
+        log.info("Bar: normalizing geometry (" + why + "): band in force " + byd.bandInForce + " -> " + band
+                + " px for " + apps.foreground + " (journal overscan applied "
+                + journal.overscanApplied.toShortString() + ")");
+        applyByd("normalizing geometry: " + why);
+        // Our window follows the band just put in force (it kept the old one while the geometry was wrong),
+        // unless the write itself waits for BYD's camera view: then the flush moves it with the rest.
+        if (!bydDefer.waiting() && phase == BarContract.PHASE_UP && windowBand > 0
+                && windowBand != bandFor(apps.foreground)) {
+            layoutBar();
+        }
+        publishAndSend();
+        return true;
+    }
+
     /** Our bar is away while a feature holds BYD's bar hidden: hidden it stays, with no band. */
     private void hideBydForHold(String why) {
         if (!hiddenForHold) log.info("Bar: BYD's bar stays hidden for " + HIDE_HOLDS.describe() + " (" + why + ")");
@@ -1271,11 +1319,18 @@ public final class BarHost {
     /** The app in front changed with no renderer, BYD's bar held hidden: BYD's camera view may have come or gone. */
     private void onFrontWithoutRenderer(@Nullable String pkg) {
         if (frontWatch == null || renderer != null || ended || Objects.equals(apps.foreground, pkg)) return;
+        boolean wasProjection = ProjectionApps.isProjection(apps.foreground);
         apps.foreground = pkg;
         topWindowPkg = null;
         evaluateNativeHold("front");
         flushRestoreDeferred();
         flushBandDeferredAway();
+        // A projection app left while ours is away-held: the geometry goes back on target even when no write
+        // was marked waiting for it ({@link #normalizeGeometry}).
+        if (wasProjection && !ProjectionApps.isProjection(apps.foreground)
+                && normalizeGeometry("projection left")) {
+            normalizeGeometryOnUp = false;
+        }
     }
 
     /**
@@ -2546,6 +2601,7 @@ public final class BarHost {
 
     private void onTasksChanged() {
         if (renderer == null && !topCover) return;
+        boolean wasProjection = ProjectionApps.isProjection(apps.foreground);
         readTasks();
         topForeground();
         // The app that hid the navigation bar itself has left the front: the next one gets parked again.
@@ -2569,7 +2625,16 @@ public final class BarHost {
                 applyByd("projection left");
                 publishAndSend();
             }
+            // A projection app just left: even with no write marked waiting, a geometry left over from it (or
+            // inherited at core start) goes back on the target for the app in front now, once.
+            if (wasProjection && !ProjectionApps.isProjection(apps.foreground)
+                    && normalizeGeometry("projection left")) {
+                normalizeGeometryOnUp = false;
+            }
             updatePark();
+        } else if (wasProjection && !ProjectionApps.isProjection(apps.foreground)
+                && normalizeGeometry("projection left")) {
+            normalizeGeometryOnUp = false;
         }
     }
 

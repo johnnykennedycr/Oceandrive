@@ -1102,11 +1102,17 @@
     <string name="logs_send_title_plain">Send service log</string>
     <string name="logs_send_subtitle">%1$s · choose how to send it to us</string>
     <string name="logs_send_upload">Upload &amp; get a code</string>
-    <string name="logs_send_upload_desc">Sends the log to us and gives you a short code. Easiest for support.</string>
+    <string name="logs_send_upload_desc">Sends the log to us and gives you a short code. Easiest for support. No file is saved on this device.</string>
     <string name="logs_send_share">Share file…</string>
-    <string name="logs_send_share_desc">Saves a copy to Download/OceanDrive, then offers the share sheet.</string>
-    <string name="logs_saved_to_downloads">Saved to:\n%1$s\n\nYou can copy or send it from the file manager (Download → OceanDrive).</string>
-    <string name="logs_save_to_downloads_failed">Could not save a copy to Download/OceanDrive. You can still share the log file.</string>
+    <string name="logs_send_share_desc">Saves a copy to Download/OceanDrive (app folder if that fails), then offers the share sheet.</string>
+    <string name="logs_saved_to_verified">Saved to:\n%1$s\n(%2$d bytes, verified on disk)\n\nYou can copy or send it from the file manager.</string>
+    <string name="logs_save_all_failed">Could not save a copy of the log anywhere. You can still share the log file.\n\nWhat failed:\n%1$s</string>
+    <string name="logs_save_earlier_attempts_failed">Earlier locations failed:\n%1$s</string>
+    <string name="logs_save_attempt_download_oceandrive">Download/OceanDrive (direct)</string>
+    <string name="logs_save_attempt_mediastore">MediaStore Downloads</string>
+    <string name="logs_save_attempt_app_folder">App folder (Android/data)</string>
+    <string name="logs_save_attempt_download_root">Download (direct)</string>
+    <string name="logs_save_attempt_requires_android10">needs Android 10+ (this device is API %1$d)</string>
     <string name="logs_section_hint">Choose the log that best matches the issue. If you\'re unsure, send Camera first; for remote-access problems, also send the tunnel you use.</string>
     <string name="logs_when_to_send_prefix">"Send this log when: "</string>
     <!-- Daemon log triage (default locale). Keep aligned with DaemonLogPaths.java; Hebrew in values-he. -->
@@ -1132,7 +1138,7 @@
     <string name="logs_uploading_subtitle">Redacting secrets and sending securely</string>
     <string name="logs_uploaded_title">Log uploaded</string>
     <string name="toast_log_upload_failed">Log upload failed: %1$s</string>
-    <string name="logs_uploaded_instructions">Share this code with us, along with a note on what you were doing when it broke. Post it on Discord, GitHub Issues or WhatsApp — links are on the About screen.</string>
+    <string name="logs_uploaded_instructions">Share this code with us, along with a note on what you were doing when it broke. Post it on Discord, GitHub Issues or WhatsApp — links are on the About screen. No file was saved on this device — the code is how we retrieve the log.</string>
     <string name="logs_uploaded_privacy">Secrets redacted · the log auto-expires</string>
     <string name="logs_copy_code">Copy code</string>
     <string name="logs_done">Done</string>
