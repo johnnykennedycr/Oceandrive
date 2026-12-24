@@ -155,6 +155,11 @@ class LauncherFeed(private val board: GlassDataBoard, private val phone: PhoneDa
     fun applySummary(json: JSONObject, atMs: Long = System.currentTimeMillis()) {
         val oldPlace = envPlace
         summary = json
+        // Learned range rides the summary too, so the chip does not depend only on
+        // the heavier widgets-values endpoint.
+        num(obj(json, "range"), "calibratedKm")?.takeIf { it > 0f }?.let {
+            calibratedRangeKm = it.roundToInt()
+        }
         summaryAt = atMs
         online = true
         board.live = true
@@ -854,9 +859,10 @@ class LauncherFeed(private val board: GlassDataBoard, private val phone: PhoneDa
     /** `/api/widgets/values`: custom-widget signals plus OverDrive's learned range (`calibrated_range_km`). */
     fun applyValues(values: Map<String, Any?>) {
         if (board.signals != values) board.signals = values
+        // Keep the last good learned range through a transient null.
         val cal = (values["calibrated_range_km"] as? Number)?.toDouble()?.let {
             if (it.isFinite() && it > 0.0) it.roundToInt() else null
-        }
+        } ?: calibratedRangeKm
         if (cal != calibratedRangeKm) {
             calibratedRangeKm = cal
             rebuildCards()

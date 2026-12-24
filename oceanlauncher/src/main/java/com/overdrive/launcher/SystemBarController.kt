@@ -391,6 +391,10 @@ class SystemBarController(
 
     private fun handleSummary(o: JSONObject) {
         summary = o
+        // The summary carries the learned range too: it arrives on the poll that already
+        // works, instead of depending only on the heavier widgets-values endpoint.
+        val cal = o.optJSONObject("range")?.optDouble("calibratedKm", Double.NaN)
+        if (cal != null && cal.isFinite() && cal > 0.0) calibratedRangeKm = cal.roundToInt()
         refreshTopRadios()
         val side = o.optJSONObject("vehicle")?.optString("driveSide", "rhd") ?: "rhd"
         val rhd = side == "rhd"
@@ -443,7 +447,8 @@ class SystemBarController(
         val conn = try {
             (URL("http://127.0.0.1:8080/api/widgets/values").openConnection() as HttpURLConnection).apply {
                 connectTimeout = 1500
-                readTimeout = 2200
+                // This endpoint can load trip history on a cache miss; 2.2 s was too tight.
+                readTimeout = 6000
                 requestMethod = "GET"
             }
         } catch (_: Throwable) {
@@ -462,7 +467,9 @@ class SystemBarController(
         val o = try { JSONObject(body) } catch (_: Throwable) { return }
         val values = o.optJSONObject("values") ?: return
         val raw = values.optDouble("calibrated_range_km", Double.NaN)
-        val cal = if (raw.isFinite() && raw > 0.0) raw.roundToInt() else null
+        // A single null (estimator busy, SOC lagging) must not blank a value we already
+        // have: keep the last good learned range until a fresh positive one replaces it.
+        val cal = if (raw.isFinite() && raw > 0.0) raw.roundToInt() else return
         main.post {
             if (cal != calibratedRangeKm) {
                 calibratedRangeKm = cal

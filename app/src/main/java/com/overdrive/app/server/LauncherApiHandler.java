@@ -352,14 +352,74 @@ public final class LauncherApiHandler {
         return root;
     }
 
-    /** range: total/elec/fuel km + socPct + fuelPct from VehicleDataMonitor. */
+    // The learned range moves slowly and estimating it can load trip history on a cache miss,
+    // so the summary (polled every few seconds) reuses one estimate for a minute. A failed
+    // estimate keeps the last good value for up to five minutes instead of blanking the chip.
+    private static volatile Integer calibratedKmCache;
+    private static volatile long calibratedKmAtMs;
+    private static volatile long calibratedKmGoodAtMs;
+
+    private static synchronized Integer calibratedKm(
+            com.overdrive.app.monitor.VehicleDataMonitor vm,
+            com.overdrive.app.monitor.DrivingRangeData r,
+            com.overdrive.app.monitor.BatterySocData soc) {
+        long now = System.currentTimeMillis();
+        if (calibratedKmAtMs > 0 && now - calibratedKmAtMs < 60_000L) return calibratedKmCache;
+        calibratedKmAtMs = now;
+        try {
+            com.overdrive.app.trips.TripAnalyticsManager tam =
+                    com.overdrive.app.daemon.CameraDaemon.getTripAnalyticsManager();
+            com.overdrive.app.trips.RangeEstimator re = tam != null ? tam.getRangeEstimator() : null;
+            if (re == null) return calibratedKmCache;
+            com.overdrive.app.byd.BydVehicleData vd =
+                    com.overdrive.app.byd.BydDataCollector.getInstance().getData();
+            double socPct = soc != null ? soc.socPercent
+                    : vd != null ? vd.socPercent : Double.NaN;
+            if (!Double.isFinite(socPct) || socPct <= 0) return calibratedKmCache;
+            double tempC = vd != null && Double.isFinite(vd.outsideTempC) ? vd.outsideTempC : Double.NaN;
+            com.overdrive.app.trips.RangeEstimate est =
+                    re.estimate(socPct, tempC, tam.getLiveTripSnapshot());
+            Double evKm = est != null && Double.isFinite(est.predictedRangeKm)
+                    && est.predictedRangeKm > 0 ? est.predictedRangeKm : null;
+            Integer result;
+            if (vm != null && vm.isPhev()) {
+                Double fuelKm = null;
+                if (r != null && r.hasFuelPercent() && tam.getConfig() != null
+                        && tam.getConfig().getTankCapacityL() > 0) {
+                    com.overdrive.app.trips.RangeEstimate fuelEst = re.estimateFuelRange(
+                            r.fuelPercent, tam.getConfig().getTankCapacityL(), tempC);
+                    if (fuelEst != null && Double.isFinite(fuelEst.predictedRangeKm)
+                            && fuelEst.predictedRangeKm > 0) fuelKm = fuelEst.predictedRangeKm;
+                }
+                if (evKm == null && fuelKm == null) return calibratedKmCache;
+                double petrolKm = fuelKm != null ? fuelKm : r != null ? r.fuelRangeKm : 0;
+                double electricKm = evKm != null ? evKm : r != null ? r.elecRangeKm : 0;
+                result = petrolKm > 0 && electricKm > 0
+                        ? (int) Math.round(petrolKm + electricKm) : null;
+            } else {
+                result = evKm != null ? (int) Math.round(evKm) : null;
+            }
+            if (result != null && result > 0) {
+                calibratedKmCache = result;
+                calibratedKmGoodAtMs = now;
+            } else if (calibratedKmGoodAtMs == 0 || now - calibratedKmGoodAtMs > 300_000L) {
+                calibratedKmCache = null;
+            }
+            return calibratedKmCache;
+        } catch (Throwable t) {
+            return calibratedKmCache;
+        }
+    }
+
+    /** range: total/elec/fuel km + socPct + fuelPct from VehicleDataMonitor, plus the learned range. */
     private static Object buildRange() {
         try {
             com.overdrive.app.monitor.VehicleDataMonitor vm =
                     com.overdrive.app.monitor.VehicleDataMonitor.getInstance();
             com.overdrive.app.monitor.DrivingRangeData r = vm.getDrivingRange();
             com.overdrive.app.monitor.BatterySocData soc = vm.getBatterySoc();
-            if (r == null && soc == null) return JSONObject.NULL;
+            Integer calibrated = calibratedKm(vm, r, soc);
+            if (r == null && soc == null && calibrated == null) return JSONObject.NULL;
             JSONObject o = new JSONObject();
             if (r != null) {
                 o.put("totalKm", r.totalRangeKm);
@@ -372,6 +432,7 @@ public final class LauncherApiHandler {
                 o.put("fuelKm", JSONObject.NULL);
                 o.put("fuelPct", JSONObject.NULL);
             }
+            o.put("calibratedKm", calibrated != null ? (Object) calibrated : JSONObject.NULL);
             o.put("socPct", soc != null ? round1(soc.socPercent) : (Object) JSONObject.NULL);
             return o;
         } catch (Throwable t) {
