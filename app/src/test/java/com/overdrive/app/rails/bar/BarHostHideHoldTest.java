@@ -178,24 +178,13 @@ public class BarHostHideHoldTest {
                 "bydWaits(BarBydDefer.RESTORE, why)", "byd.restore(why, display);");
         assertOrdered(body(src, "private void hideBydForHold(String why) {"),
                 "hiddenForHold = true;", "applyByd(why);");
-        // Hidden with ours away: no band and no park; while held, hidden even in cover mode. The spec as applied
-        // is built once (effectiveSpec), so the projection gate's write-needed check and the write itself agree.
+        // Hidden with ours away: no band and no park; while held, hidden even in cover mode.
         assertOrdered(body(src, "private BarSpec effectiveSpec() {"),
                 "if (!HIDE_HOLDS.any() || spec.hideByd) return spec;", "BarSpec s = spec.copy();",
                 "s.hideByd = true;", "return s;");
         assertOrdered(body(src, "private boolean applyBydNow() {"),
                 "boolean away = hiddenForHold;", "autoHidden || away ? 0 :",
                 "byd.apply(effectiveSpec(), band, parked && !autoHidden && !away, display);");
-        assertTrue(body(src, "private boolean applyByd(String why) {")
-                .contains("byd.writeNeeded(effectiveSpec(), band, parked && !autoHidden && !hiddenForHold, display)"));
-        // Normalizing a stale geometry targets the same state the gate would write: away-held, hidden with no
-        // band and no park; and it never writes under a projection app.
-        assertOrdered(body(src, "private boolean normalizeGeometry(String why) {"),
-                "if (ProjectionApps.isProjection(apps.foreground)) return false;",
-                "phase != BarContract.PHASE_UP && !hiddenForHold",
-                "int band = autoHidden || hiddenForHold ? 0 : marginFor(apps.foreground);",
-                "byd.writeNeeded(effectiveSpec(), band, parked && !autoHidden && !hiddenForHold, display)",
-                "applyByd(\"normalizing geometry: \" + why);");
         // Ours coming back takes over; the waiting write after the camera view keeps the hold too.
         assertTrue(body(src, "private void bringUp() {").contains("hiddenForHold = false;"));
         assertOrdered(body(src, "private final Runnable bydFlush = () -> {"),
@@ -213,7 +202,7 @@ public class BarHostHideHoldTest {
                 "stopFrontWatch();", "byd.restore(\"core stopping (\" + why + \")\", display);");
         // With no renderer the app in front comes from the tracker, so BYD's camera view still holds writes back.
         assertOrdered(body(src, "private void updateFrontWatch() {"),
-                "(hiddenForHold || restoreDeferredForProjection) && renderer == null",
+                "hiddenForHold && renderer == null",
                 "ForegroundTracker.addListener(l);");
         assertTrue(body(src, "private void onFrontWithoutRenderer(@Nullable String pkg) {")
                 .contains("evaluateNativeHold(\"front\");"));

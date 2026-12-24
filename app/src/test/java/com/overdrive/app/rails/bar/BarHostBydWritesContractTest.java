@@ -44,7 +44,7 @@ public class BarHostBydWritesContractTest {
 
         Set<String> nowCallers = new HashSet<>(Arrays.asList(
                 "private boolean applyByd(String why) {",
-                "private final Runnable bydFlush = () -> {")); // held-hidden branch, projection-guarded below
+                "private final Runnable bydFlush = () -> {")); // held-hidden branch
         for (int i = src.indexOf("applyBydNow();"); i >= 0; i = src.indexOf("applyBydNow();", i + 1)) {
             String method = enclosing(src, i);
             assertTrue("applyBydNow() in " + method, nowCallers.contains(method));
@@ -61,8 +61,7 @@ public class BarHostBydWritesContractTest {
         assertOrdered(body(src, "private void heal(boolean periodic) {"),
                 "bydWaits(BarBydDefer.APPLY, ", "applyByd(\"settings changed by someone else\");");
         assertOrdered(body(src, "private BarRepair repairNow(int flags) {"),
-                "if (bydDefer.held())", "if (ProjectionApps.isProjection(apps.foreground))",
-                "byd.restore(\"repair\", display);");
+                "if (bydDefer.held())", "byd.restore(\"repair\", display);");
     }
 
     @Test
@@ -187,81 +186,17 @@ public class BarHostBydWritesContractTest {
     }
 
     @Test
-    public void projectionWritesWaitTheMoveOntoItsCompactBandIncluded() throws IOException {
+    public void noProjectionGeometryFreezeRemains() throws IOException {
         String src = read("app/src/main/java/com/overdrive/app/rails/bar/BarHost.java");
-        // The gate covers every phase (the bar coming up over a projection app, no band in force
-        // yet, our bar away), with no exception: the move onto the compact band rewrites the
-        // policy and overscan under the negotiated picture like any other write, and letting it
-        // through on entry left a white strip that leaving and coming back never cleared.
-        String gate = body(src, "private boolean applyByd(String why) {");
-        assertTrue(gate.contains("if (byd != null && ProjectionApps.isProjection(apps.foreground)) {"));
-        assertFalse("no write goes through under a projection app", gate.contains("ontoCompact"));
-        assertOrdered(gate, "byd.writeNeeded(effectiveSpec(), band,",
-                "bandDeferredForProjection = true;", "return true;", "return applyBydNow();");
-        // Following the app in front onto a projection app keeps the park state it arrived with:
-        // the write waits, so cancelling the park would only unpark and repark once it leaves.
-        assertOrdered(body(src, "private void followFront() {"),
-                "if (!ProjectionApps.isProjection(apps.foreground)) cancelPark();", "applyByd(");
-        // A restore waits for the app to leave and flushes then, renderer or not; our bar back
-        // up supersedes it.
-        assertOrdered(body(src, "private void restoreByd(String why) {"),
-                "bydWaits(BarBydDefer.RESTORE, why)",
-                "if (journal.held && ProjectionApps.isProjection(apps.foreground)) {",
-                "restoreDeferredForProjection = true;", "byd.restore(why, display);");
-        assertTrue(body(src, "private void onTasksChanged() {").contains("flushRestoreDeferred();"));
-        assertTrue(body(src, "private void onFrontWithoutRenderer(@Nullable String pkg) {")
-                .contains("flushRestoreDeferred();"));
-        assertTrue(body(src, "private void bringUp() {").contains("restoreDeferredForProjection = false;"));
-        // Auto-hide never steps aside over a projection app, settle commit included.
-        assertTrue(body(src, "private void updateAutoHideNow() {")
-                .contains("&& !ProjectionApps.isProjection(apps.foreground);"));
-        assertTrue(body(src, "private final Runnable autoHideCommit = () -> {")
-                .contains("!ProjectionApps.isProjection(apps.foreground)"));
-        // The write that waited for BYD's camera view goes through the same gate, restore included.
-        String flush = body(src, "private final Runnable bydFlush = () -> {");
-        assertOrdered(flush, "if (restore && keepBydHidden()) {",
-                "if (ProjectionApps.isProjection(apps.foreground)) {", "applyBydNow();",
-                "} else if (restore) {", "restoreDeferredForProjection = true;",
-                "byd.restore(why, display);", "applyByd(why);");
-    }
-
-    @Test
-    public void staleGeometryIsNormalizedOnceOffProjectionThroughTheGate() throws IOException {
-        String src = read("app/src/main/java/com/overdrive/app/rails/bar/BarHost.java");
-        // A geometry left over from a projection app (or inherited from a previous core) is compared with the
-        // target itself and rewritten only when it diverges: never under a projection app, only with the
-        // journal held, and through applyByd's gate like every other write (no direct display write here).
-        String normalize = body(src, "private boolean normalizeGeometry(String why) {");
-        assertOrdered(normalize, "if (!journal.held) return true;",
-                "if (ProjectionApps.isProjection(apps.foreground)) return false;",
-                "byd.writeNeeded(effectiveSpec(), band, parked && !autoHidden && !hiddenForHold, display)",
-                "log.info(\"Bar: normalizing geometry (\"",
-                "applyByd(\"normalizing geometry: \" + why);");
-        assertFalse(normalize.contains("byd.apply("));
-        assertFalse(normalize.contains("byd.restore("));
-        assertFalse(normalize.contains("BarSystem.setOverscan"));
-        assertFalse(normalize.contains("BarSystem.globalPut"));
-        // Armed at core start only when the journal (and its geometry) was inherited, settled at the first
-        // bar-up; a projection app in front then keeps it armed for its leaving.
-        assertTrue(body(src, "private void init() {").contains("normalizeGeometryOnUp = journal.held;"));
-        assertOrdered(body(src, "private void onDrawn(int surface, int generation) {"),
-                "applyByd(\"bar up\")",
-                "if (normalizeGeometryOnUp && normalizeGeometry(\"core start\")) normalizeGeometryOnUp = false;",
-                "updatePark();");
-        // Leaving a projection app normalizes even when no write was marked deferred, bar up or away-held,
-        // with or without a renderer; entering one never does.
-        assertOrdered(body(src, "private void onTasksChanged() {"),
-                "boolean wasProjection = ProjectionApps.isProjection(apps.foreground);",
-                "readTasks();",
-                "applyByd(\"projection left\");",
-                "wasProjection && !ProjectionApps.isProjection(apps.foreground)",
-                "normalizeGeometry(\"projection left\")",
-                "updatePark();");
-        assertOrdered(body(src, "private void onFrontWithoutRenderer(@Nullable String pkg) {"),
-                "boolean wasProjection = ProjectionApps.isProjection(apps.foreground);",
-                "flushBandDeferredAway();",
-                "wasProjection && !ProjectionApps.isProjection(apps.foreground)",
-                "normalizeGeometry(\"projection left\")");
+        // The 0.7.12+ Android Auto geometry mechanisms were reverted at the owner's request:
+        // no projection gate, deferred restore, auto-hide exemption or geometry normalization.
+        for (String gone : new String[] {"bandDeferredForProjection", "restoreDeferredForProjection",
+                "normalizeGeometry", "flushRestoreDeferred", "flushBandDeferredAway", "byd.writeNeeded("}) {
+            assertFalse(gone, src.contains(gone));
+        }
+        assertOrdered(body(src, "private boolean applyByd(String why) {"),
+                "bydWaits(BarBydDefer.APPLY, why)", "return applyBydNow();");
+        assertOrdered(body(src, "private void followFront() {"), "cancelPark();", "applyByd(");
     }
 
     // ── Source helpers ───────────────────────────────────────────────────────────────────────────────────────────

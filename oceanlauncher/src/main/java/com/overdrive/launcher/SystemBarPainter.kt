@@ -186,31 +186,24 @@ object SystemBarPainter {
             else -> 1f
         }
         val largeKey = cfg.size == "l"
-        // The band this bar is designed for (key + margins, as the spec sizes it) and how much of
-        // it the surface actually has: over a phone projection app the band is BYD's own bar's
-        // height (compactBand), shorter than the design, so margins, fonts and icon insets shrink
-        // with it instead of overflowing the pill. At the design height fit is 1 and nothing moves.
         val designKeyDp = (42f * scale).toInt().coerceAtLeast(32).toFloat()
-        val fit = (hf / d / (designKeyDp + 20f)).coerceIn(0.6f, 1f)
 
         val side = d * 14f
-        val bottomMargin = d * 8f * fit
+        val bottomMargin = d * 8f
         val pill = RectF(side, 0f, wf - side, hf - bottomMargin)
         if (pill.width() <= 4f || pill.height() <= 4f) return
-        val pillRadius = d * 22f * fit
+        val pillRadius = d * 22f
         val pillFill = fill(look.panel)
         // soft shadow under the pill
         val shadow = fill(0x33000000)
-        c.drawRoundRect(RectF(pill.left, pill.top + d * 1.5f * fit, pill.right, pill.bottom + d * 2f * fit), pillRadius, pillRadius, shadow)
+        c.drawRoundRect(RectF(pill.left, pill.top + d * 1.5f, pill.right, pill.bottom + d * 2f), pillRadius, pillRadius, shadow)
         c.drawRoundRect(pill, pillRadius, pillRadius, pillFill)
         c.drawRoundRect(pill, pillRadius, pillRadius, stroke(LookResolver.withAlpha(look.text, 0.10f), max(1f, d)))
 
         val padH = d * 8f
-        val padV = d * 6f * fit
+        val padV = d * 6f
         val content = RectF(pill.left + padH, pill.top + padV, pill.right - padH, pill.bottom - padV)
         val key = min(d * designKeyDp, content.height()).coerceAtLeast(8f)
-        // Icon insets follow the key they sit in, so a compact key keeps a proportional icon.
-        val keyFit = (key / (d * designKeyDp)).coerceIn(0.5f, 1f)
         val cy = content.centerY()
 
         val navOnLeft = when (cfg.navSide) {
@@ -226,8 +219,8 @@ object SystemBarPainter {
             val draw: (Canvas, RectF, Boolean) -> Unit
         )
         val climateItems = ArrayList<CItem>()
-        val tempValPaint = paint((if (largeKey) 22f else 20f) * fit, look.text, true, dim, Paint.Align.CENTER)
-        val chevPaint = paint((if (largeKey) 29f else 27f) * fit, look.textMuted, true, dim, Paint.Align.CENTER)
+        val tempValPaint = paint((if (largeKey) 22f else 20f), look.text, true, dim, Paint.Align.CENTER)
+        val chevPaint = paint((if (largeKey) 29f else 27f), look.textMuted, true, dim, Paint.Align.CENTER)
         val chevW = max(d * 30f, chevPaint.measureText("\u2039") + d * 12f)
         val valPad = d * 5f
 
@@ -238,14 +231,14 @@ object SystemBarPainter {
             drawKeyBg(cv, rect,
                 if (powerOn) LookResolver.withAlpha(look.accent, 0.18f) else LookResolver.chipFill(look, 0.55f),
                 if (powerOn) LookResolver.withAlpha(look.accent, 0.55f) else LookResolver.withAlpha(look.text, 0.07f),
-                if (key >= d * 47f) d * 15f * fit else d * 13f * fit, pressed, look)
+                if (key >= d * 47f) d * 15f else d * 13f, pressed, look)
             val icon = context.getDrawable(R.drawable.ic_power)
             if (icon != null) {
-                val in1 = d * 10f * keyFit
+                val in1 = d * 10f
                 drawDrawable(cv, icon, RectF(rect.left + in1, rect.top + in1, rect.right - in1, rect.bottom - in1),
                     if (powerOn) look.accent else look.textMuted)
             } else {
-                val p = paint(15f * fit, if (powerOn) look.accent else look.textMuted, true, dim, Paint.Align.CENTER)
+                val p = paint(15f, if (powerOn) look.accent else look.textMuted, true, dim, Paint.Align.CENTER)
                 cv.drawText("\u23FB", rect.centerX(), centeredBaseline(p, cy), p)
             }
             hits.add(BarHit(RectF(rect), "climate:power", { actions.climate("power") }, { actions.openClimate() }))
@@ -258,7 +251,7 @@ object SystemBarPainter {
             val down = if (isDriver) "temp_driver_down" else "temp_pass_down"
             val up = if (isDriver) "temp_driver_up" else "temp_pass_up"
             climateItems.add(CItem(width, "temp:$down") { cv, rect, pressed ->
-                drawKeyBg(cv, rect, LookResolver.chipFill(look, 0.40f), LookResolver.withAlpha(look.text, 0.06f), d * 13f * fit, pressed, look)
+                drawKeyBg(cv, rect, LookResolver.chipFill(look, 0.40f), LookResolver.withAlpha(look.text, 0.06f), d * 13f, pressed, look)
                 val lc = RectF(rect.left, rect.top, rect.left + chevW, rect.bottom)
                 val rc = RectF(rect.right - chevW, rect.top, rect.right, rect.bottom)
                 cv.drawText("\u2039", lc.centerX(), centeredBaseline(chevPaint, lc.centerY()), chevPaint)
@@ -277,14 +270,14 @@ object SystemBarPainter {
                 snap == null || snap.fanLevel == VehicleSnapshot.UNKNOWN -> "--"
                 else -> snap.fanLevel.toString()
             }
-            val iconSize = (if (largeKey) d * 24f else d * 22f) * fit
+            val iconSize = (if (largeKey) d * 24f else d * 22f)
             val iconGap = d * 4f
             val numW = tempValPaint.measureText(fanText)
             val valueW = max(d * 50f, iconSize + iconGap + numW + valPad)
             val width = chevW * 2f + valueW
             val color = if (fanOn) look.accent else look.text
             climateItems.add(CItem(width, "climate:fan_up") { cv, rect, pressed ->
-                drawKeyBg(cv, rect, LookResolver.chipFill(look, 0.40f), LookResolver.withAlpha(look.text, 0.06f), d * 13f * fit, pressed, look)
+                drawKeyBg(cv, rect, LookResolver.chipFill(look, 0.40f), LookResolver.withAlpha(look.text, 0.06f), d * 13f, pressed, look)
                 val lc = RectF(rect.left, rect.top, rect.left + chevW, rect.bottom)
                 val rc = RectF(rect.right - chevW, rect.top, rect.right, rect.bottom)
                 cv.drawText("\u2039", lc.centerX(), centeredBaseline(chevPaint, lc.centerY()), chevPaint)
@@ -294,7 +287,7 @@ object SystemBarPainter {
                 val top = cy - iconSize / 2f
                 val icon = context.getDrawable(R.drawable.ic_fan)
                 if (icon != null) drawDrawable(cv, icon, RectF(startX, top, startX + iconSize, top + iconSize), color)
-                val p = paint((if (largeKey) 22f else 20f) * fit, color, true, dim, Paint.Align.LEFT)
+                val p = paint((if (largeKey) 22f else 20f), color, true, dim, Paint.Align.LEFT)
                 cv.drawText(fanText, startX + iconSize + iconGap, centeredBaseline(p, cy), p)
                 hits.add(BarHit(RectF(lc), "climate:fan_down", { actions.climate("fan_down") }))
                 hits.add(BarHit(RectF(rc), "climate:fan_up", { actions.climate("fan_up") }))
@@ -312,14 +305,14 @@ object SystemBarPainter {
                 drawKeyBg(cv, rect,
                     if (recOn) LookResolver.withAlpha(look.accent, 0.18f) else LookResolver.chipFill(look, 0.55f),
                     if (recOn) LookResolver.withAlpha(look.accent, 0.55f) else LookResolver.withAlpha(look.text, 0.07f),
-                    if (key >= d * 47f) d * 15f * fit else d * 13f * fit, pressed, look)
+                    if (key >= d * 47f) d * 15f else d * 13f, pressed, look)
                 val icon = context.getDrawable(R.drawable.ic_recirc)
                 if (icon != null) {
-                    val in1 = d * 9f * keyFit
+                    val in1 = d * 9f
                     drawDrawable(cv, icon, RectF(rect.left + in1, rect.top + in1, rect.right - in1, rect.bottom - in1),
                         if (recOn) look.accent else look.text)
                 } else {
-                    val p = paint(10f * fit, if (recOn) look.accent else look.textMuted, true, dim, Paint.Align.CENTER)
+                    val p = paint(10f, if (recOn) look.accent else look.textMuted, true, dim, Paint.Align.CENTER)
                     cv.drawText("Rec", rect.centerX(), centeredBaseline(p, cy), p)
                 }
                 hits.add(BarHit(RectF(rect), "climate:recirc", { actions.climate("recirc") }, { actions.openClimate() }))
@@ -331,8 +324,8 @@ object SystemBarPainter {
                 drawKeyBg(cv, rect,
                     if (rearDef) LookResolver.withAlpha(look.accent, 0.18f) else LookResolver.chipFill(look, 0.55f),
                     if (rearDef) LookResolver.withAlpha(look.accent, 0.55f) else LookResolver.withAlpha(look.text, 0.07f),
-                    if (key >= d * 47f) d * 15f * fit else d * 13f * fit, pressed, look)
-                val p = paint(11f * fit, if (rearDef) look.accent else look.textMuted, true, dim, Paint.Align.CENTER)
+                    if (key >= d * 47f) d * 15f else d * 13f, pressed, look)
+                val p = paint(11f, if (rearDef) look.accent else look.textMuted, true, dim, Paint.Align.CENTER)
                 cv.drawText("Rear", rect.centerX(), centeredBaseline(p, cy), p)
                 hits.add(BarHit(RectF(rect), "climate:defrost_rear", { actions.climate("defrost_rear") }, { actions.openClimate() }))
             })
@@ -371,17 +364,17 @@ object SystemBarPainter {
             val rect = RectF(nx, cy - key / 2f, nx + key, cy + key / 2f)
             val hitKey = "nav:$action"
             drawKeyBg(c, rect, LookResolver.chipFill(look, 0.55f), LookResolver.withAlpha(look.text, 0.07f),
-                if (key >= d * 47f) d * 15f * fit else d * 13f * fit, pressedKey == hitKey, look)
+                if (key >= d * 47f) d * 15f else d * 13f, pressedKey == hitKey, look)
             val glyph = navGlyph(action)
             if (glyph != null) {
-                val p = paint(20f * fit, look.text, true, dim, Paint.Align.CENTER)
+                val p = paint(20f, look.text, true, dim, Paint.Align.CENTER)
                 c.drawText(glyph, rect.centerX(), centeredBaseline(p, rect.centerY()), p)
             } else {
                 val res = iconRes(action)
                 if (res != null) {
                     val dr = context.getDrawable(res)
                     if (dr != null) {
-                        val in1 = d * 11f * keyFit
+                        val in1 = d * 11f
                         val target = RectF(rect.left + in1, rect.top + in1, rect.right - in1, rect.bottom - in1)
                         drawDrawable(c, dr, target, look.text)
                     }
@@ -395,7 +388,7 @@ object SystemBarPainter {
         }
 
         var dx = dockX
-        val tileRadius = (if (largeKey) d * 15f else d * 13f) * fit
+        val tileRadius = (if (largeKey) d * 15f else d * 13f)
         for (rawEntry in dock) {
             val rect = RectF(dx, cy - key / 2f, dx + key, cy + key / 2f)
             val hitKey = "dock:$rawEntry"
@@ -405,17 +398,17 @@ object SystemBarPainter {
             if (drawer) {
                 val icon = dr ?: context.getDrawable(R.drawable.ic_apps)
                 if (icon != null) {
-                    val in1 = d * 11f * keyFit
+                    val in1 = d * 11f
                     drawDrawable(c, icon, RectF(rect.left + in1, rect.top + in1, rect.right - in1, rect.bottom - in1), look.text)
                 }
             } else if (dr != null) {
-                val in1 = d * 9f * keyFit
+                val in1 = d * 9f
                 drawDrawable(c, dr, RectF(rect.left + in1, rect.top + in1, rect.right - in1, rect.bottom - in1), null)
             } else {
                 val isOd = rawEntry == "od" || rawEntry == "overdrive"
                 val icon = context.getDrawable(if (isOd) R.drawable.ic_overdrive else R.drawable.ic_apps)
                 if (icon != null) {
-                    val in1 = (if (isOd) d * 9f else d * 11f) * keyFit
+                    val in1 = (if (isOd) d * 9f else d * 11f)
                     drawDrawable(c, icon, RectF(rect.left + in1, rect.top + in1, rect.right - in1, rect.bottom - in1),
                         if (isOd) null else look.text)
                 }
@@ -427,7 +420,7 @@ object SystemBarPainter {
             val mx = if (dock.isEmpty()) dockX else dockX + dock.size * (key + dockGap) + d * 4f - dockGap
             val rect = RectF(mx, cy - key / 2f, mx + key, cy + key / 2f)
             drawKeyBg(c, rect, LookResolver.withAlpha(look.accent, 0.18f), LookResolver.withAlpha(look.accent, 0.55f), tileRadius, pressedKey == "mode", look)
-            val p = paint(18f * fit, look.accent, true, dim, Paint.Align.CENTER)
+            val p = paint(18f, look.accent, true, dim, Paint.Align.CENTER)
             c.drawText("\u2726", rect.centerX(), centeredBaseline(p, rect.centerY()), p)
             hits.add(BarHit(RectF(rect), "mode", { actions.mode() }))
         }
