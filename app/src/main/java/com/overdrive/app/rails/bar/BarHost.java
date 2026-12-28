@@ -2404,11 +2404,11 @@ public final class BarHost {
         originalDownAt = SystemClock.uptimeMillis();
         originalRow = 0;
         originalInjected = true;
-        injectOriginalRow.run();
+        injectOriginalRow();
     };
 
     /** One touch of the replay, the next posted at its own time (as PullDown's replay sends them). State thread. */
-    private final Runnable injectOriginalRow = () -> {
+    private void injectOriginalRow() {
         float[][] path = originalPath;
         if (path == null || originalRow >= path.length) return;
         int row = originalRow++;
@@ -2424,13 +2424,13 @@ public final class BarHost {
             e.recycle();
         }
         if (originalRow < path.length) {
-            state.postDelayed(injectOriginalRow, Math.max(0L, (long) (path[originalRow][0] - path[row][0])));
+            state.postDelayed(this::injectOriginalRow, Math.max(0L, (long) (path[originalRow][0] - path[row][0])));
         } else {
             originalPath = null;
             log.info("Bar: upward edge swipe replayed for BYD's bar at x=" + pendingOriginalX
                     + " (injected=" + originalInjected + ")");
         }
-    };
+    }
 
     // ── Expanded surface ─────────────────────────────────────────────────────────────────────────────────────────
 
