@@ -7431,6 +7431,7 @@
     "confirm_run": "Pokrenuti ovu radnju?",
     "confirm_config": "Sačuvati ovu promenu?",
     "confirm_backup": "Izvesti rezervnu kopiju?",
+    "confirm_logs": "Preuzeti logove demona?",
     "confirm_settings": "Promeniti podešavanja zaštite?",
     "confirm_screenControl": "Upravljati ekranom vozila?",
     "confirm_keyInject": "Poslati taster na ekran vozila?",

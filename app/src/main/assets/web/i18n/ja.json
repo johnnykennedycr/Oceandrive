@@ -3572,6 +3572,7 @@
     "confirm_run": "この操作を実行しますか？",
     "confirm_config": "この変更を保存しますか？",
     "confirm_backup": "バックアップをエクスポートしますか？",
+    "confirm_logs": "デーモンのログをダウンロードしますか？",
     "confirm_settings": "保護の設定を変更しますか？",
     "confirm_screenControl": "車の画面を操作しますか？",
     "confirm_keyInject": "車の画面にキーを送信しますか？",
