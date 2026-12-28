@@ -90,4 +90,13 @@ interface IRailsBar {
      * swipe to BYD's status bar under the band; the band steps aside while the panel shows (onState: topAside).
      */
     oneway void openPullDown(IBarCallback callback, int x);
+
+    /**
+     * From BarContract.VERSION_SHOW_ORIGINAL: the second swipe of the two-stage reveal, on our bars already revealed
+     * over a full-screen app. edge is BarContract.ORIGINAL_BOTTOM (an upward swipe on the bottom bar) or
+     * ORIGINAL_TOP (a downward swipe on the top band), x where it started (display px). Core hides our bars and
+     * brings BYD's own instead (its navigation bar for a moment, its pull-down panel), holding our edge reveal off
+     * for a few seconds so the gesture that shows BYD's bar doesn't reveal ours again with it.
+     */
+    oneway void showOriginal(IBarCallback callback, int edge, int x);
 }

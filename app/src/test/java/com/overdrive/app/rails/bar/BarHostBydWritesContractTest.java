@@ -199,6 +199,30 @@ public class BarHostBydWritesContractTest {
         assertOrdered(body(src, "private void followFront() {"), "cancelPark();", "applyByd(");
     }
 
+    @Test
+    public void theTwoStageRevealWritesNothingToDisplayZero() throws IOException {
+        String src = read("app/src/main/java/com/overdrive/app/rails/bar/BarHost.java");
+        // The covered window, hiding ours and replaying the edge swipe are our own window and input only:
+        // no overscan or policy_control write, and no projection app ever gets the cover or the override.
+        for (String m : new String[] {"private void onRevealed(boolean show) {",
+                "private void onShowOriginal(int edge, int x) {",
+                "private boolean revealedCover() {"}) {
+            String b = body(src, m);
+            assertFalse(m, b.contains("applyByd"));
+            assertFalse(m, b.contains("byd.apply("));
+            assertFalse(m, b.contains("byd.restore("));
+            assertFalse(m, b.contains("BarSystem.setOverscan"));
+            assertFalse(m, b.contains("BarSystem.globalPut"));
+        }
+        assertTrue(body(src, "private boolean twoStage() {")
+                .contains("!ProjectionApps.isProjection(apps.foreground)"));
+        assertTrue(body(src, "private void layoutBar() {")
+                .contains("windowBand = BarTwoStage.coverBand(band, bydNavPx(), true);"));
+        assertOrdered(body(src, "private void onShowOriginal(int edge, int x) {"),
+                "revealHeldUntil = SystemClock.uptimeMillis() + BarTwoStage.SUPPRESS_MS;",
+                "revealed = false;", "layoutBar();", "publishAndSend();");
+    }
+
     // ── Source helpers ───────────────────────────────────────────────────────────────────────────────────────────
 
     /** The declaration (at four spaces' indent) that holds {@code index}, trimmed. */

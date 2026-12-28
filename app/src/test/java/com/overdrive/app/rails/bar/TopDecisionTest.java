@@ -101,6 +101,45 @@ public class TopDecisionTest {
     }
 
     @Test
+    public void fullscreenRevealed_shows() {
+        // The two-stage reveal's first swipe: our bars over the full-screen app, the band among them.
+        TopDecision.TopInputs in = shown();
+        in.fullscreen = true;
+        in.revealed = true;
+        assertEquals(BarContract.TOP_ASIDE_NONE, TopDecision.aside(in));
+    }
+
+    @Test
+    public void revealedCancelsOnlyFullscreen() {
+        // Every other reason still steps the band aside while revealed.
+        TopDecision.TopInputs in = shown();
+        in.fullscreen = true;
+        in.revealed = true;
+        in.pull = TopDumps.PULL_OPEN;
+        assertEquals(BarContract.TOP_ASIDE_PULLDOWN, TopDecision.aside(in));
+        in = shown();
+        in.fullscreen = true;
+        in.revealed = true;
+        in.overlay = true;
+        assertEquals(BarContract.TOP_ASIDE_OVERLAY, TopDecision.aside(in));
+        in = shown();
+        in.fullscreen = true;
+        in.revealed = true;
+        in.homeFront = true;
+        assertEquals(BarContract.TOP_ASIDE_HOME, TopDecision.aside(in));
+        in = shown();
+        in.fullscreen = true;
+        in.revealed = true;
+        in.nativeScreen = true;
+        assertEquals(BarContract.TOP_ASIDE_NATIVE, TopDecision.aside(in));
+        in = shown();
+        in.fullscreen = true;
+        in.revealed = true;
+        in.screenOn = false;
+        assertEquals(BarContract.TOP_ASIDE_SCREEN_OFF, TopDecision.aside(in));
+    }
+
+    @Test
     public void pullOpenOverFullscreen_isPulldown() {
         // The fullscreen check reads false while the shade shows; with both set the pull-down still wins.
         TopDecision.TopInputs in = shown();

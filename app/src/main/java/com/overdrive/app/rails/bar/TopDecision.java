@@ -28,6 +28,11 @@ final class TopDecision {
         boolean homeFront;
         /** The app in front hides the status bar. */
         boolean fullscreen;
+        /**
+         * Our bars are revealed over the full-screen app (the two-stage reveal's first swipe): the band shows over
+         * the status bar the system slides in with that swipe. It cancels only the fullscreen reason.
+         */
+        boolean revealed;
         /** A heads-up shows where the band would cover it. */
         boolean headsUpCovered;
         /** {@code BarContract.TOP_*}: the self-check's result. */
@@ -49,7 +54,7 @@ final class TopDecision {
         }
         if (in.overlay) return BarContract.TOP_ASIDE_OVERLAY;
         if (in.homeFront) return BarContract.TOP_ASIDE_HOME;
-        if (in.fullscreen) return BarContract.TOP_ASIDE_FULLSCREEN;
+        if (in.fullscreen && !in.revealed) return BarContract.TOP_ASIDE_FULLSCREEN;
         return BarContract.TOP_ASIDE_NONE;
     }
 

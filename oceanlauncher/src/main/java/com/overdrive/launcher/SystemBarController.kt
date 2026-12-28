@@ -20,6 +20,7 @@ import android.view.MotionEvent
 import android.view.Surface
 import android.view.ViewConfiguration
 import android.widget.Toast
+import com.overdrive.rails.ProjectionApps
 import com.overdrive.rails.RailsClient
 import com.overdrive.rails.VehicleCommand
 import com.overdrive.rails.VehicleSnapshot
@@ -121,6 +122,12 @@ class SystemBarController(
     private var longTarget: (() -> Unit)? = null
     private var edgeDown = false
     private var edgeStartY = 0f
+    // Two-stage reveal: a gesture that started on the revealed bottom bar and swiped up far enough
+    // asks for the original bar on its way up; one that started on the top band already sent its
+    // stage (reveal or original), so the same finger never fires both stages.
+    private var barGestureDown = false
+    private var barStage2Pending = false
+    private var topStageSent = false
 
     private val longPressRunnable = Runnable {
         val target = longTarget
@@ -869,6 +876,7 @@ class SystemBarController(
             append(lookVersion).append('|').append(barCfg.hashCode()).append('|').append(rightHandDrive)
             append('|').append(appsVersion).append('|').append(barApps?.foreground)
             append('|').append(barState?.autoHidden).append(',').append(barState?.revealed)
+            append(',').append(barState?.fitPx)
             append('|').append(s?.climateOn).append(',').append(s?.climateAuto).append(',')
                 .append(s?.driverTempC).append(',').append(s?.passengerTempC).append(',')
                 .append(s?.fanLevel).append(',').append(s?.climateZones).append(',')
@@ -903,13 +911,33 @@ class SystemBarController(
                     c.drawRoundRect(slot.width / 2f - hw / 2f, cy - hh / 2f, slot.width / 2f + hw / 2f, cy + hh / 2f, hh / 2f, hh / 2f, p)
                 }
             } else {
-                SystemBarPainter.drawBar(
-                    c, slot.width, slot.height, slot.dpi,
-                    context.resources.configuration.fontScale,
-                    context, lk, cfg, snapshot, rightHandDrive,
-                    { entry -> resolveDock(entry) },
-                    pressedBarKey, barHits, barActions
-                )
+                // A window taller than the bar (fitPx): the bar drawn at its height along the
+                // bottom, our ground opaque above it, covering the original bar under there.
+                val fit = st?.fitPx ?: 0
+                if (fit in 1 until slot.height) {
+                    val offset = (slot.height - fit).toFloat()
+                    c.drawRect(0f, 0f, slot.width.toFloat(), slot.height.toFloat(),
+                        Paint().apply { style = Paint.Style.FILL; color = lk.bgTop })
+                    c.save()
+                    c.translate(0f, offset)
+                    SystemBarPainter.drawBar(
+                        c, slot.width, fit, slot.dpi,
+                        context.resources.configuration.fontScale,
+                        context, lk, cfg, snapshot, rightHandDrive,
+                        { entry -> resolveDock(entry) },
+                        pressedBarKey, barHits, barActions
+                    )
+                    c.restore()
+                    for (hit in barHits) hit.rect.offset(0f, offset)
+                } else {
+                    SystemBarPainter.drawBar(
+                        c, slot.width, slot.height, slot.dpi,
+                        context.resources.configuration.fontScale,
+                        context, lk, cfg, snapshot, rightHandDrive,
+                        { entry -> resolveDock(entry) },
+                        pressedBarKey, barHits, barActions
+                    )
+                }
             }
         }
         if (ok && !hidden && cfg.enabled && slot.drawnGeneration != slot.generation) {
@@ -1018,6 +1046,24 @@ class SystemBarController(
         io.execute {
             try { b.openPullDown(cb, x) } catch (_: Throwable) {}
         }
+    }
+
+    /** Core runs the two-stage reveal (its version rides in every state it sends). */
+    private fun twoStageCore(): Boolean =
+        (barState?.version ?: 0) >= BarContract.VERSION_SHOW_ORIGINAL
+
+    /**
+     * The second swipe on our revealed bars: core hides ours and brings the original instead.
+     * False with an older core, which never hears it (the caller keeps today's behaviour then).
+     */
+    private fun showOriginal(edge: Int, x: Int): Boolean {
+        if (!twoStageCore()) return false
+        val b = bar ?: return false
+        val cb = activeCallback ?: return false
+        io.execute {
+            try { b.showOriginal(cb, edge, x) } catch (_: Throwable) {}
+        }
+        return true
     }
 
     private fun maybeRenderSheet() {
@@ -1188,6 +1234,8 @@ class SystemBarController(
                     pressedBarKey = hit?.key
                     downX = ev.x
                     downY = ev.y
+                    barGestureDown = true
+                    barStage2Pending = false
                     longFired = false
                     longTarget = hit?.longAction
                     main.removeCallbacks(longPressRunnable)
@@ -1199,22 +1247,45 @@ class SystemBarController(
                         main.removeCallbacks(longPressRunnable)
                         longTarget = null
                     }
+                    // Second swipe of the two-stage reveal: up from the revealed bar, well past a
+                    // tap or a long-press drift. The original is asked for as the finger lifts.
+                    val up = downY - ev.y
+                    val threshold = maxOf(touchSlop * 2f, 24f * barSlot.dpi / 160f)
+                    if (barGestureDown && !barStage2Pending && !sheetOpen &&
+                        st?.autoHidden == true && st.revealed && twoStageCore() &&
+                        !ProjectionApps.isProjection(barApps?.foreground) &&
+                        up > threshold && up > abs(ev.x - downX)
+                    ) {
+                        barStage2Pending = true
+                        main.removeCallbacks(longPressRunnable)
+                        longTarget = null
+                        pressedBarHit = null
+                        pressedBarKey = null
+                        renderBar()
+                    }
                 }
                 MotionEvent.ACTION_UP -> {
                     main.removeCallbacks(longPressRunnable)
                     val hit = pressedBarHit
                     val firedLong = longFired
+                    val stage2 = barStage2Pending
+                    barGestureDown = false
+                    barStage2Pending = false
                     pressedBarHit = null
                     pressedBarKey = null
                     longTarget = null
-                    if (hit != null && !firedLong) {
+                    if (stage2) {
+                        showOriginal(BarContract.ORIGINAL_BOTTOM, ev.x.toInt())
+                    } else if (hit != null && !firedLong) {
                         try { hit.action() } catch (_: Throwable) {}
                     }
                     renderBar()
-                    if (st?.autoHidden == true && st.revealed) scheduleRevealHide()
+                    if (!stage2 && st?.autoHidden == true && st.revealed) scheduleRevealHide()
                 }
                 MotionEvent.ACTION_CANCEL -> {
                     main.removeCallbacks(longPressRunnable)
+                    barGestureDown = false
+                    barStage2Pending = false
                     pressedBarHit = null
                     pressedBarKey = null
                     longTarget = null
@@ -1254,15 +1325,22 @@ class SystemBarController(
 
     private fun handleTopTouch(ev: MotionEvent) {
         val st = barState ?: return
-        if (!topGlobalOn || st.topSupport != BarContract.TOP_OK || st.topAside != BarContract.TOP_ASIDE_NONE) return
+        if (!topGlobalOn || st.topSupport != BarContract.TOP_OK) return
+        // Aside for fullscreen the band's window still takes the revealing swipe (core only makes
+        // it touchable then while the two-stage reveal may start from it); every other aside is
+        // not ours to touch.
+        if (st.topAside != BarContract.TOP_ASIDE_NONE &&
+            st.topAside != BarContract.TOP_ASIDE_FULLSCREEN) return
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                if (st.autoHidden && st.revealed) scheduleRevealHide()
                 topDownX = ev.x
                 topDownY = ev.y
                 downX = ev.x
                 downY = ev.y
                 topPullSent = false
-                val hit = findHit(topHits, ev.x, ev.y)
+                topStageSent = false
+                val hit = if (st.topAside == BarContract.TOP_ASIDE_NONE) findHit(topHits, ev.x, ev.y) else null
                 pressedTopHit = hit
                 pressedTopKey = hit?.key
                 if (hit != null) renderTop(force = true)
@@ -1270,17 +1348,37 @@ class SystemBarController(
             MotionEvent.ACTION_MOVE -> {
                 val dy = ev.y - topDownY
                 val dx = ev.x - topDownX
-                if (!topPullSent && dy > touchSlop && abs(dy) > abs(dx)) {
-                    topPullSent = true
+                if (!topPullSent && !topStageSent && dy > touchSlop && abs(dy) > abs(dx)) {
                     pressedTopHit = null
                     pressedTopKey = null
-                    openPullDown(st.topLeft + topDownX.toInt())
+                    when {
+                        // First swipe: reveal our bars over the full-screen app, ours only.
+                        st.topAside == BarContract.TOP_ASIDE_FULLSCREEN -> {
+                            topStageSent = true
+                            val b = bar
+                            val cb = activeCallback
+                            if (b != null && cb != null) {
+                                try { b.setRevealed(cb, true) } catch (_: Throwable) {}
+                            }
+                        }
+                        // Second swipe, ours revealed over the full-screen app: the original
+                        // pull-down replaces ours. An older core keeps today's pull-down.
+                        st.autoHidden && st.revealed && barApps?.fullscreen == true &&
+                            !ProjectionApps.isProjection(barApps?.foreground) &&
+                            showOriginal(BarContract.ORIGINAL_TOP, st.topLeft + topDownX.toInt()) -> {
+                            topStageSent = true
+                        }
+                        else -> {
+                            topPullSent = true
+                            openPullDown(st.topLeft + topDownX.toInt())
+                        }
+                    }
                     renderTop(force = true)
                 }
             }
             MotionEvent.ACTION_UP -> {
                 val hit = pressedTopHit
-                val pulled = topPullSent
+                val pulled = topPullSent || topStageSent
                 pressedTopHit = null
                 pressedTopKey = null
                 if (!pulled && hit != null &&
@@ -1289,12 +1387,14 @@ class SystemBarController(
                     try { hit.action() } catch (_: Throwable) {}
                 }
                 topPullSent = false
+                topStageSent = false
                 renderTop(force = true)
             }
             MotionEvent.ACTION_CANCEL -> {
                 pressedTopHit = null
                 pressedTopKey = null
                 topPullSent = false
+                topStageSent = false
                 renderTop(force = true)
             }
         }

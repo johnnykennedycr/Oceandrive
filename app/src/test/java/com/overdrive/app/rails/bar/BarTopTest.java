@@ -767,6 +767,47 @@ public class BarTopTest {
     }
 
     @Test
+    public void fullscreenTwoStage_edgeRevealTakesTheSwipeThenRevealedShows() {
+        Unit u = up();
+        u.topFullscreen = APP;
+        u.topOwner = APP;
+        u.top.onForeground(APP, false, true);
+        assertEquals(BarContract.TOP_ASIDE_FULLSCREEN, state(u.top).topAside);
+        assertFalse("aside for fullscreen, the window passes touches as ever", u.touchable);
+        // The bottom bar auto-hidden and the reveal not held off: the window takes the revealing swipe.
+        u.top.onRevealState(false, true);
+        assertEquals(BarContract.TOP_ASIDE_FULLSCREEN, state(u.top).topAside);
+        assertTrue(u.touchable);
+        // Revealed: the band shows over the status bar the system slides in with that swipe.
+        u.top.onRevealState(true, false);
+        assertEquals(BarContract.TOP_ASIDE_NONE, state(u.top).topAside);
+        assertTrue(u.touchable);
+        // Hidden again, the reveal held off while BYD's bar shows instead: touches pass to it.
+        u.top.onRevealState(false, false);
+        assertEquals(BarContract.TOP_ASIDE_FULLSCREEN, state(u.top).topAside);
+        assertFalse(u.touchable);
+        // The hold over: the revealing swipe is ours again.
+        u.top.onRevealState(false, true);
+        assertTrue(u.touchable);
+    }
+
+    @Test
+    public void fullscreenRevealed_pullDownStillStepsAsideAndOpensFromThere() {
+        Unit u = up();
+        u.topFullscreen = APP;
+        u.topOwner = APP;
+        u.top.onForeground(APP, false, true);
+        u.top.onRevealState(true, false);
+        assertEquals(BarContract.TOP_ASIDE_NONE, state(u.top).topAside);
+        // The second swipe: ours hide (aside for fullscreen again), then the pull-down opens from there.
+        u.top.onRevealState(false, false);
+        assertEquals(BarContract.TOP_ASIDE_FULLSCREEN, state(u.top).topAside);
+        u.top.openPullDown(700, true);
+        u.advance(BarTop.PULL_WATCH_MS + 50L);
+        assertEquals(BarContract.TOP_ASIDE_PULLDOWN, state(u.top).topAside);
+    }
+
+    @Test
     public void fullscreenByWindowFlag_readAfterTheAppComes() {
         Unit u = up(android10());
         assertFalse(u.sensor);

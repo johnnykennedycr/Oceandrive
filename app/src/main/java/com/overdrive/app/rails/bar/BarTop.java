@@ -179,6 +179,13 @@ final class BarTop {
     private long fsDue = -1L;
     private boolean nativeUp;
     private boolean screenOn = true;
+    /**
+     * The two-stage reveal ({@link BarTwoStage}): our bars are revealed over the full-screen app, so the band shows
+     * over the status bar instead of stepping aside for fullscreen; and, while they are away, a downward swipe on
+     * the band's window is ours to reveal them with, so the window takes touches even aside for fullscreen.
+     */
+    private boolean revealed;
+    private boolean edgeReveal;
 
     // ── The self-check ───────────────────────────────────────────────────────────────────────────────────────────
     private int support = BarContract.TOP_UNCHECKED;
@@ -352,6 +359,18 @@ final class BarTop {
         if (changed) evaluate(hint ? "fullscreen" : "visibility");
     }
 
+    /**
+     * The two-stage reveal as the bottom bar has it now: {@code revealed} while our bars show over the full-screen
+     * app, {@code edgeReveal} while a downward swipe on the band may reveal them (the bottom bar auto-hidden, the
+     * reveal not held off, a launcher that runs it). Told on every publish; only a change decides again.
+     */
+    void onRevealState(boolean revealed, boolean edgeReveal) {
+        if (this.revealed == revealed && this.edgeReveal == edgeReveal) return;
+        this.revealed = revealed;
+        this.edgeReveal = edgeReveal;
+        evaluate(revealed ? "revealed over the full-screen app" : "reveal state");
+    }
+
     /** BYD's camera view is up or the car is in R. */
     void onNativeScreen(boolean up) {
         if (nativeUp == up) return;
@@ -397,9 +416,18 @@ final class BarTop {
 
     /** The launcher saw a downward swipe on the band at x (display px): opens BYD's pull-down. */
     void openPullDown(int x) {
+        openPullDown(x, false);
+    }
+
+    /**
+     * The same, from the two-stage reveal's second swipe ({@code fromRevealed}): our bars just hid over the
+     * full-screen app, so the band is aside for fullscreen again and the pull-down opens from there.
+     */
+    void openPullDown(int x, boolean fromRevealed) {
         Rect f = frame;
         if (!windowShown || support != BarContract.TOP_OK || f == null || pullDown.busy()) return;
-        if (aside != BarContract.TOP_ASIDE_NONE && aside != BarContract.TOP_ASIDE_PULLDOWN) return;
+        if (aside != BarContract.TOP_ASIDE_NONE && aside != BarContract.TOP_ASIDE_PULLDOWN
+                && !(fromRevealed && aside == BarContract.TOP_ASIDE_FULLSCREEN)) return;
         if (failedAside()) return;
         p.log("Bar top: pull-down at x=" + x);
         openingBy = OPENING_OURS;
@@ -629,6 +657,7 @@ final class BarTop {
         in.overlay = overlay;
         in.homeFront = home || leavingNow();
         in.fullscreen = fullscreen;
+        in.revealed = revealed;
         // The band is exactly the status bar's frame, and heads-ups sit below it (AOSP): it covers none.
         in.headsUpCovered = false;
         in.support = support;
@@ -669,7 +698,10 @@ final class BarTop {
         boolean want = windowWanted();
         if (want) {
             Rect f = frame;
-            boolean touch = a == BarContract.TOP_ASIDE_NONE && !replayHold;
+            // Aside for fullscreen, the window still takes the revealing swipe while the two-stage reveal may
+            // start from it; every other aside passes touches to BYD's bar under it, as ever.
+            boolean touch = (a == BarContract.TOP_ASIDE_NONE
+                    || (a == BarContract.TOP_ASIDE_FULLSCREEN && edgeReveal)) && !replayHold;
             boolean cover = debugCover && a == BarContract.TOP_ASIDE_NONE;
             boolean fresh = !windowShown;
             if (fresh || !TopDumps.same(windowFrame, f) || touch != windowTouchable || cover != windowCover) {

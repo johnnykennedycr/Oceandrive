@@ -20,9 +20,11 @@ public final class BarContract {
      * ({@link #SURFACE_TOP}) over BYD's status bar on every app, {@link BarSpec#topBar}, the top fields of
      * {@link BarState} and {@link IRailsBar#openPullDown}. 8: {@link BarState#nativeMode}, what our bar does over BYD's
      * camera view, and {@link BarState#heldTaps}, the taps core holds off on it in R. 9: {@link BarState#fitPx}, the
-     * bar drawn at BYD's own bar's height at the bottom of a band that reaches up to BYD's camera view.
+     * bar drawn at BYD's own bar's height at the bottom of a band that reaches up to BYD's camera view. 10:
+     * {@link IRailsBar#showOriginal}, the two-stage reveal over a full-screen app (a first edge swipe shows our bars
+     * only, a second one replaces them with BYD's own).
      */
-    public static final int VERSION = 9;
+    public static final int VERSION = 10;
 
     /** The first {@link #VERSION} whose core runs {@link com.overdrive.rails.VehicleCommand#ROTATE_SCREEN}. */
     public static final int VERSION_ROTATE_SCREEN = 5;
@@ -46,6 +48,21 @@ public final class BarContract {
      * itself at BYD's bar's height) for a launcher that doesn't say it is this new.
      */
     public static final int VERSION_BAR_FIT = 9;
+
+    /**
+     * The first {@link #VERSION} whose core runs the two-stage reveal over a full-screen app: a first edge swipe
+     * shows our bars only (the bottom band's window grows over BYD's bar sliding in with the same swipe, the top band
+     * shows over the status bar), and a second swipe on ours asks through {@link IRailsBar#showOriginal} for BYD's
+     * own bar instead. A launcher this new sends that second swipe and draws {@link BarState#fitPx}; core keeps
+     * today's reveal for an older launcher, and an older core never hears the second swipe.
+     */
+    public static final int VERSION_SHOW_ORIGINAL = 10;
+
+    // ── Two-stage reveal ({@link IRailsBar#showOriginal}, from VERSION_SHOW_ORIGINAL) ───────────────────────────
+    /** The second swipe was upward on our bottom bar: BYD's navigation bar replaces ours. */
+    public static final int ORIGINAL_BOTTOM = 0;
+    /** The second swipe was downward on our top band: BYD's pull-down replaces ours. */
+    public static final int ORIGINAL_TOP = 1;
 
     // ── Our bar over BYD's own screens (BarState.nativeMode, from VERSION_HELD_TAPS) ──────────────────────────────
     /** No BYD screen holds the bar (or an older core): our bar as ever. */

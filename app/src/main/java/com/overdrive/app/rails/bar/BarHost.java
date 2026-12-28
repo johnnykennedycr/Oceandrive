@@ -63,7 +63,10 @@ import java.util.concurrent.atomic.AtomicReference;
  * Over a fullscreen app that is the way back to a navigation bar even if ours failed to reveal; for an app that hides
  * the navigation bar itself it is that app's own choice; and the 0.7 s after our bar returns is too short to matter.
  * Everywhere else (the home, and every app that shows the navigation bar) BYD's bar is parked, and our bar's window,
- * the band's full height and width, covers its whole frame.
+ * the band's full height and width, covers its whole frame. With a launcher that runs the two-stage reveal
+ * ({@link BarTwoStage}) the escape hatch becomes the second swipe instead: the first shows our bars only (the band's
+ * window grown over BYD's bar sliding in, the top band over the status bar), the second hides ours and asks for
+ * BYD's, our edge reveal held off while it shows.
  *
  * <p>BYD's own screens: while BYD's camera view is up, or the car is in R, the bar holds for it whatever the auto-hide
  * setting ({@link BarNativeScreens}): the climate panel closes, and BYD's own bar is left exactly as it is: every write
@@ -316,6 +319,12 @@ public final class BarHost {
      */
     private boolean slidingOut;
     private boolean expanded;
+    /**
+     * The two-stage reveal ({@link BarTwoStage}): BYD's bar was asked for instead of ours (the second swipe), so
+     * our edge reveal is held off until this uptime; 0: not held. The replayed swipe that shows BYD's bar must not
+     * reveal ours again with it.
+     */
+    private long revealHeldUntil;
     /** portrait: what the open sheet was last shown over, so it follows the screen turning ({@link #layoutSheet}). */
     private final BarSheetFrame sheetFrame = new BarSheetFrame();
     private int sysUiVisibility;
@@ -426,8 +435,9 @@ public final class BarHost {
 
     // ── lv2-reverseseam: our band meets BYD's camera view, nothing of BYD's bar between ──────────────────────────
     /**
-     * How tall our bar is drawn along the band's bottom while shown over BYD's screen ({@link BarState#fitPx},
-     * {@link BarNativeScreens#fitPx}): BYD's bar's own height, our bar's ground above it; 0 for its whole band.
+     * How tall our bar is drawn along the band's bottom in a window taller than it ({@link BarState#fitPx}): BYD's
+     * bar's own height while shown over BYD's screen ({@link BarNativeScreens#fitPx}), the band while revealed over
+     * a full-screen app ({@link BarTwoStage#coverFit}); our bar's ground above it either way. 0 for its whole band.
      */
     private int fitPx;
     /**
@@ -1366,6 +1376,13 @@ public final class BarHost {
             // lv2-reversefit (a launcher older than VERSION_BAR_FIT): shown, BYD's bar's own height
             windowBand = BarNativeScreens.overBand(nativeMode, windowBand, byd.bandInForce, bandFor(apps.foreground),
                     bydNavPx(), spec.compactBand);
+        } else if (revealedCover()) {
+            // The two-stage reveal's first swipe: the window grows by BYD's bar's height over the band, our bar
+            // drawn at the band along its bottom and our ground above it, covering BYD's bar as the system slides
+            // it in with the same swipe. Our own window only: nothing is written to display 0.
+            int band = bandFor(apps.foreground);
+            windowBand = BarTwoStage.coverBand(band, bydNavPx(), true);
+            fit = BarTwoStage.coverFit(band, bydNavPx(), true);
         } else {
             windowBand = bandFor(apps.foreground);
         }
@@ -1373,9 +1390,14 @@ public final class BarHost {
             log.info("Bar: over BYD's screen our band is BYD's bar's own " + windowBand + " px (was " + before
                     + "), so ours covers none of the picture");
         }
-        if (fit > 0 && fit != fitPx) {
+        if (fit > 0 && fit != fitPx && over) {
             log.info("Bar: over BYD's screen our band is " + windowBand + " px, up to BYD's view with all of BYD's bar"
                     + " under it; our bar " + fit + " px along its bottom, its own ground above");
+        }
+        if (revealedCover() && windowBand != before) {
+            log.info("Bar: revealed over the full-screen app: window " + windowBand + " px (band "
+                    + bandFor(apps.foreground) + " + BYD's bar " + bydNavPx() + " above it), our bar " + fit
+                    + " px along its bottom");
         }
         boolean fitChanged = fit != fitPx;
         fitPx = fit;
@@ -1867,8 +1889,9 @@ public final class BarHost {
         if (mode == nativeMode) return mode;
         int was = nativeMode;
         nativeMode = mode;
-        // lv2-reverseseam: our bar at BYD's bar's height only while shown (layoutBar below says how tall)
-        if (mode != BarNativeScreens.MODE_SHOWN) fitPx = 0;
+        // lv2-reverseseam: our bar at BYD's bar's height only while shown (layoutBar below says how tall); the
+        // two-stage reveal's cover keeps its own fit while our bar is revealed over a full-screen app
+        if (mode != BarNativeScreens.MODE_SHOWN && !revealedCover()) fitPx = 0;
         if (mode != BarNativeScreens.MODE_NONE) {
             nativeModesSeen |= 1 << mode;
             log.info("Bar: BYD's screen: " + BarNativeScreens.modeName(mode) + " (" + modeWhy(mode) + ")");
@@ -2276,11 +2299,46 @@ public final class BarHost {
         publishAndSend();
     }
 
+    // ── The two-stage reveal over a full-screen app (BarTwoStage) ───────────────────────────────────────────────
+
+    /**
+     * Whether the two-stage reveal may run now: our bar up and auto-hidden over a full-screen app that is no phone
+     * projection (its picture is negotiated with the phone and nothing of ours moves over it), no sheet open, BYD's
+     * own screen not holding the bar, and a launcher that runs it. State thread.
+     */
+    private boolean twoStage() {
+        return phase == BarContract.PHASE_UP && autoHidden && !expanded && !nativeHold.held()
+                && spec.version >= BarContract.VERSION_SHOW_ORIGINAL
+                && !ProjectionApps.isProjection(apps.foreground);
+    }
+
+    /** Our bar revealed with its window grown over BYD's bar sliding in ({@link #layoutBar}). State thread. */
+    private boolean revealedCover() {
+        return revealed && twoStage() && bydNavPx() > 0;
+    }
+
+    /** Our edge reveal is held off while BYD's bar shows instead ({@link #revealHeldUntil}). State thread. */
+    private boolean revealHeld() {
+        return BarTwoStage.suppressed(SystemClock.uptimeMillis(), revealHeldUntil);
+    }
+
     private void onRevealed(boolean show) {
         if (phase != BarContract.PHASE_UP || !autoHidden || (!show && expanded) || (show && nativeHold.held())) {
             // (The bar stays out under an open climate panel, and away over BYD's own screen.)
             publishAndSend();
             return;
+        }
+        if (show && !revealed && revealHeld()) {
+            // BYD's bar was asked for instead (the second swipe): the swipe showing it, replayed or the driver's
+            // own, reveals nothing of ours until the hold is over.
+            log.info("Bar: edge reveal held off while BYD's bar shows instead ("
+                    + (revealHeldUntil - SystemClock.uptimeMillis()) + " ms left)");
+            publishAndSend();
+            return;
+        }
+        if (show != revealed) {
+            log.info("Bar: " + (show ? "revealed over the full-screen app (first swipe: ours only)"
+                    : "hidden again over the full-screen app") + " (" + apps.foreground + ")");
         }
         revealed = show;
         slidingOut = false;
@@ -2288,6 +2346,91 @@ public final class BarHost {
         publishAndSend();
         updateCover(); // lv2-reverse
     }
+
+    /**
+     * The second swipe on our revealed bars: ours hide and BYD's own bar replaces them — its navigation bar for a
+     * moment (the edge swipe replayed to the system), or its pull-down panel. Our edge reveal is held off meanwhile
+     * ({@link BarTwoStage#SUPPRESS_MS}), so the gesture showing BYD's bar doesn't reveal ours again with it. State
+     * thread.
+     */
+    private void onShowOriginal(int edge, int x) {
+        if (!twoStage() || !revealed || (edge != BarContract.ORIGINAL_BOTTOM && edge != BarContract.ORIGINAL_TOP)) {
+            log.info("Bar: BYD's bar asked for, but ours aren't revealed over a full-screen app; nothing to replace");
+            publishAndSend();
+            return;
+        }
+        revealHeldUntil = SystemClock.uptimeMillis() + BarTwoStage.SUPPRESS_MS;
+        state.removeCallbacks(revealHoldOver);
+        state.postDelayed(revealHoldOver, BarTwoStage.SUPPRESS_MS);
+        revealed = false;
+        slidingOut = false;
+        log.info("Bar: second swipe " + (edge == BarContract.ORIGINAL_TOP ? "down on the top band"
+                : "up on the bottom bar") + " at x=" + x + ": ours hide, BYD's bar instead, our edge reveal held off "
+                + (BarTwoStage.SUPPRESS_MS / 1000L) + " s (" + apps.foreground + ")");
+        layoutBar();
+        publishAndSend();
+        updateCover(); // lv2-reverse
+        if (edge == BarContract.ORIGINAL_TOP) {
+            if (barTop != null) barTop.openPullDown(x, true);
+        } else {
+            // The finger already lifted (the launcher asks on its way up); let our window shrink to the edge strip
+            // first, then replay the swipe the system reads as its own edge gesture.
+            pendingOriginalX = x;
+            state.removeCallbacks(injectOriginalSwipe);
+            state.postDelayed(injectOriginalSwipe, BarTwoStage.SETTLE_MS);
+        }
+    }
+
+    /** Where the replayed bottom swipe goes down (display px), from the second swipe that asked for it. */
+    private int pendingOriginalX;
+
+    /** The hold is over: the top band takes the revealing swipe again (the bottom edge strip always did). */
+    private final Runnable revealHoldOver = () -> {
+        revealHeldUntil = 0L;
+        log.info("Bar: edge reveal held off no longer; a swipe shows ours again");
+        publishAndSend();
+    };
+
+    /** The replayed swipe under way: its path, when its touch went down, the next row, and whether it injected. */
+    private float[][] originalPath;
+    private long originalDownAt;
+    private int originalRow;
+    private boolean originalInjected;
+
+    /** Starts the replayed upward edge swipe: the system slides its hidden navigation bar in for a moment. */
+    private final Runnable injectOriginalSwipe = () -> {
+        if (ended || phase != BarContract.PHASE_UP || !autoHidden || revealed || nativeHold.held()) return;
+        originalPath = BarTwoStage.swipeUpPath(pendingOriginalX, dispW, dispH, spec.edgePx, bydNavPx());
+        originalDownAt = SystemClock.uptimeMillis();
+        originalRow = 0;
+        originalInjected = true;
+        injectOriginalRow.run();
+    };
+
+    /** One touch of the replay, the next posted at its own time (as PullDown's replay sends them). State thread. */
+    private final Runnable injectOriginalRow = () -> {
+        float[][] path = originalPath;
+        if (path == null || originalRow >= path.length) return;
+        int row = originalRow++;
+        int action = row == 0 ? MotionEvent.ACTION_DOWN
+                : row == path.length - 1 ? MotionEvent.ACTION_UP : MotionEvent.ACTION_MOVE;
+        MotionEvent e = MotionEvent.obtain(originalDownAt, originalDownAt + (long) path[row][0], action,
+                path[row][1], path[row][2], 1f, 1f, 0, 1f, 1f, 0, 0);
+        e.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+        BarSystem.onDisplayZero(e);
+        try {
+            originalInjected &= BarSystem.injectMotion(e);
+        } finally {
+            e.recycle();
+        }
+        if (originalRow < path.length) {
+            state.postDelayed(injectOriginalRow, Math.max(0L, (long) (path[originalRow][0] - path[row][0])));
+        } else {
+            originalPath = null;
+            log.info("Bar: upward edge swipe replayed for BYD's bar at x=" + pendingOriginalX
+                    + " (injected=" + originalInjected + ")");
+        }
+    };
 
     // ── Expanded surface ─────────────────────────────────────────────────────────────────────────────────────────
 
@@ -2311,7 +2454,8 @@ public final class BarHost {
         if (open == expanded) return;
         expanded = open;
         if (open) {
-            if (autoHidden && !revealed) {
+            if (autoHidden) {
+                // Revealed under the sheet, without the two-stage cover: the sheet is the whole screen already.
                 revealed = true;
                 layoutBar();
             }
@@ -2334,6 +2478,8 @@ public final class BarHost {
         } else {
             sheetFrame.closed();
             ui.post(() -> windows.hide(BarContract.SURFACE_SHEET));
+            // Back to the revealed bar over the full-screen app: its covered window again.
+            if (autoHidden && revealed) layoutBar();
         }
         updateAutoHide();
         if (!open) updatePark();
@@ -2438,8 +2584,11 @@ public final class BarHost {
      */
     private void followFront() {
         if (bydDefer.held()) return;
+        // The two-stage reveal's covered window is taller than the band by BYD's bar: that is its height now, not a
+        // band to follow (following it would rewrite BYD's bar under the revealed one).
+        int wantBand = BarTwoStage.coverBand(bandFor(apps.foreground), bydNavPx(), revealedCover());
         // (lv2-reverse: not while the cover keeps the band BYD's bar is laid out for: nothing is written then)
-        if (windowBand > 0 && bandFor(apps.foreground) != windowBand && !(coverOn && autoHidden)) {
+        if (windowBand > 0 && wantBand != windowBand && !(coverOn && autoHidden)) {
             // carplay: our bar's own height follows the app in front (BYD's bar's over a projection app). BYD's bar
             // goes back to hidden for the change, so it never shows above ours while both move, and is parked
             // again once ours is steady.
@@ -2896,6 +3045,13 @@ public final class BarHost {
     }
 
     private void publish() {
+        // The two-stage reveal as the top band needs it, synced here so every writer of revealed/autoHidden is
+        // covered: revealed, the band shows over the status bar; away and not held off, its window takes the
+        // revealing swipe. A change decides there and publishes again (this same sync then says nothing new).
+        if (barTop != null) {
+            boolean stage = twoStage();
+            barTop.onRevealState(revealed && stage, stage && !revealed && !revealHeld());
+        }
         // the Vehicle screen's seat-memory signal (its probe reads the car once; outside the lock)
         int seatMemory = SeatMemorySupport.capability();
         synchronized (publishedLock) {
@@ -3412,6 +3568,15 @@ public final class BarHost {
             IBinder b = callback.asBinder();
             state.post(() -> {
                 if (rendererBinder == b) onOpenPullDown(x);
+            });
+        }
+
+        @Override
+        public void showOriginal(IBarCallback callback, int edge, int x) {
+            if (!RailsExtensions.callerAllowed("bar.showOriginal") || callback == null) return;
+            IBinder b = callback.asBinder();
+            state.post(() -> {
+                if (rendererBinder == b) onShowOriginal(edge, x);
             });
         }
 
