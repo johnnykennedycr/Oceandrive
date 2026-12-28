@@ -1669,5 +1669,8 @@
   "pwa": {
     "name": "Painel OverDrive",
     "description": "Painel do veículo, monitoramento e alertas para o seu BYD"
+  },
+  "stepup": {
+    "download_logs": "Baixar os logs dos daemons"
   }
 }

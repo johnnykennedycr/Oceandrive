@@ -2609,6 +2609,7 @@
     "create_a_share_link": "Create a share link",
     "delete_old_dashcam_files": "Delete old BYD dashcam files",
     "delete_recordings": "Delete recordings",
+    "download_logs": "Download daemon logs",
     "export_a_backup": "Export a backup",
     "format_the_sd_card": "Format the SD card",
     "install_an_update": "Install an update",

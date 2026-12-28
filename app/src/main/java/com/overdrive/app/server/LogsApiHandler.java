@@ -29,9 +29,12 @@ import java.util.zip.ZipOutputStream;
  *   GET  /api/logs/download-all          → ZIP of all non-empty redacted daemon logs
  *   GET|POST /api/logs/level             → {minLevel, savedLevel} (also /api/settings/logging)
  *
- * Public-mode is hard-blocked for /upload, /download and /download-all (mirrors /api/update/install):
- * a tunnel visitor must not be able to exfiltrate logs. /available is read-only.
- * Both remain behind AuthMiddleware.
+ * /upload stays hard-blocked in public mode (mirrors /api/update/install): a tunnel
+ * visitor must not be able to push logs off the head unit. /download and
+ * /download-all work over the tunnel too — the owner retrieving their own redacted
+ * log from their phone — behind AuthMiddleware plus the step-up lock when it is on
+ * (same pattern as backup export), and each granted download is logged.
+ * /available is read-only.
  */
 public class LogsApiHandler {
 
@@ -127,10 +130,7 @@ public class LogsApiHandler {
     }
 
     private static void handleDownload(String path, OutputStream out) throws Exception {
-        if (CameraDaemon.isPublicMode()) {
-            HttpResponse.sendJsonError(out, Messages.get("errors.update_disabled_in_public_mode"));
-            return;
-        }
+        if (!StepUpGate.requireWhenEnabled("logs", Messages.get("stepup.download_logs"), out)) return;
         String daemon = queryParam(path, "daemon");
         String logPath = DaemonLogPaths.pathFor(daemon);
         if (logPath == null) {
@@ -152,16 +152,15 @@ public class LogsApiHandler {
                 .format(new java.util.Date());
         String safeDaemon = daemon == null ? "daemon" : daemon.replaceAll("[^a-zA-Z0-9._-]", "_");
         String filename = "overdrive-" + safeDaemon + "-log-" + date + ".txt";
+        CameraDaemon.log("Log download granted: daemon=" + safeDaemon
+                + " publicMode=" + CameraDaemon.isPublicMode());
         HttpResponse.sendAttachmentNoStoreHeaders(out, "text/plain; charset=utf-8", filename);
         out.write(content.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         out.flush();
     }
 
     private static void handleDownloadAll(OutputStream out) throws Exception {
-        if (CameraDaemon.isPublicMode()) {
-            HttpResponse.sendJsonError(out, Messages.get("errors.update_disabled_in_public_mode"));
-            return;
-        }
+        if (!StepUpGate.requireWhenEnabled("logs", Messages.get("stepup.download_logs"), out)) return;
         String date = new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
                 .format(new java.util.Date());
         // One log in memory at a time: each is read, redacted and compressed before the next.
@@ -188,6 +187,8 @@ public class LogsApiHandler {
             HttpResponse.sendJsonError(out, Messages.get("errors.logs_upload_empty"));
             return;
         }
+        CameraDaemon.log("Log download granted: daemon=all entries=" + entries
+                + " publicMode=" + CameraDaemon.isPublicMode());
         HttpResponse.sendAttachmentNoStoreHeaders(
                 out, "application/zip", "overdrive-logs-" + date + ".zip");
         out.write(bytes.toByteArray());
