@@ -8677,6 +8677,7 @@
     "confirm_run": "לבצע את הפעולה הזו?",
     "confirm_config": "לשמור את השינוי הזה?",
     "confirm_backup": "לייצא גיבוי?",
+    "confirm_logs": "להוריד יומני דמון?",
     "confirm_settings": "לשנות את הגדרות ההגנה?",
     "confirm_screenControl": "לשלוט במסך הרכב?",
     "confirm_keyInject": "לשלוח מקש למסך הרכב?",

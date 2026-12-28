@@ -7807,6 +7807,7 @@
     "confirm_run": "¿Ejecutar esta acción?",
     "confirm_config": "¿Guardar este cambio?",
     "confirm_backup": "¿Exportar una copia de seguridad?",
+    "confirm_logs": "¿Descargar los registros del daemon?",
     "confirm_settings": "¿Cambiar los ajustes de la protección?",
     "confirm_screenControl": "¿Controlar la pantalla del vehículo?",
     "confirm_keyInject": "¿Enviar una tecla a la pantalla del vehículo?",

@@ -2396,6 +2396,7 @@
     "confirm_run": "Spustit tuto akci?",
     "confirm_config": "Uložit tuto změnu?",
     "confirm_backup": "Exportovat zálohu?",
+    "confirm_logs": "Stáhnout protokoly démonů?",
     "confirm_settings": "Změnit nastavení ochrany?",
     "confirm_screenControl": "Ovládat obrazovku auta?",
     "confirm_keyInject": "Odeslat klávesu na obrazovku auta?",
