@@ -4559,6 +4559,7 @@
     "confirm_run": "要執行此操作嗎？",
     "confirm_config": "要儲存此變更嗎？",
     "confirm_backup": "要匯出備份嗎？",
+    "confirm_logs": "要下載守護程序記錄嗎？",
     "confirm_settings": "要變更保護設定嗎？",
     "confirm_screenControl": "要控制車機螢幕嗎？",
     "confirm_keyInject": "要傳送按鍵到車機螢幕嗎？",
