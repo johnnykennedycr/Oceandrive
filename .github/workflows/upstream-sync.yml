@@ -76,6 +76,41 @@ jobs:
             gh pr list --state open --label upstream-sync --limit 100 --json number,headRefName
           }
 
+          # Gate issues are a single rolling issue per label, newest first.
+          # Deduping by the upstream short SHA in the title opened a new issue
+          # on every upstream advance and never closed the older ones.
+          gate_issues() {
+            gh issue list --state open --label "$1" --limit 100 --json number,createdAt \
+              | jq -r 'sort_by(.createdAt) | reverse | .[].number'
+          }
+
+          upsert_gate_issue() {
+            local label="$1" title="$2" body_file="$3"
+            local numbers keep
+            numbers="$(gate_issues "$label")"
+            keep="$(printf '%s\n' "$numbers" | head -n 1)"
+            if [ -z "$keep" ]; then
+              gh issue create --title "$title" --label "$label" --body-file "$body_file"
+              return
+            fi
+            gh issue edit "$keep" --title "$title" --body-file "$body_file" >/dev/null
+            echo "Updated gate issue #${keep} (${label})."
+            printf '%s\n' "$numbers" | tail -n +2 | while read -r num; do
+              [ -n "$num" ] || continue
+              gh issue close "$num" --comment "Duplicada da issue do gate #${keep}, que passa a ser a unica e reflete o upstream atual." || true
+            done
+          }
+
+          close_gate_issues() {
+            local label
+            for label in upstream-sync-local upstream-sync-conflict; do
+              gate_issues "$label" | while read -r num; do
+                [ -n "$num" ] || continue
+                gh issue close "$num" --comment "O gate nao precisa mais desta issue (upstream \`${SHORT}\`); fechando." || true
+              done
+            done
+          }
+
           # Already synced: close any stale open sync PR and stop.
           if git merge-base --is-ancestor "$UPSTREAM_SHA" "$MAIN_SHA"; then
             echo "main already contains upstream ${SHORT}."
@@ -84,6 +119,7 @@ jobs:
               gh pr comment "$num" --body "Upstream \`${SHORT}\` is already in \`main\`; closing this sync PR." || true
               gh pr close "$num" || true
             done
+            close_gate_issues
             {
               echo "### Upstream sync gate"
               echo ""
@@ -110,6 +146,13 @@ jobs:
           BASE="$(git merge-base "$MAIN_SHA" "$UPSTREAM_SHA")"
           NEW_COMMITS="$(git log --oneline --no-decorate "${BASE}..${UPSTREAM_SHA}")"
           NEW_COUNT="$(git rev-list --count "${BASE}..${UPSTREAM_SHA}")"
+          # Issue/PR bodies cap at 65536 chars. With hundreds of upstream
+          # commits the full list alone overflowed the body, gh issue create
+          # failed validation and the gate died on every run. Cap the list;
+          # the compare link carries the rest.
+          if [ ${#NEW_COMMITS} -gt 8000 ]; then
+            NEW_COMMITS="${NEW_COMMITS:0:8000}"$'\n... (lista truncada; veja o compare abaixo)'
+          fi
 
           # Close superseded open sync PRs (older upstream commit).
           open_prs | jq -r --arg b "$BRANCH" '.[] | select(.headRefName != $b) | .number' | while read -r num; do
@@ -126,10 +169,7 @@ jobs:
             if [ -n "$OPEN_FOR_BRANCH" ]; then
               gh pr close "$OPEN_FOR_BRANCH" || true
             fi
-            EXISTING_ISSUE="$(gh issue list --state open --label upstream-sync-local --limit 100 --json number,title \
-              | jq -r --arg s "$SHORT" '.[] | select(.title | contains($s)) | .number' | head -n 1)"
-            if [ -z "$EXISTING_ISSUE" ]; then
-              cat > /tmp/local-gate-issue.md <<EOF
+            cat > /tmp/local-gate-issue.md <<EOF
           ## Upstream \`${SHORT}\` precisa do gate local
 
           O upstream \`${UPSTREAM_REPO}@${UPSTREAM_BRANCH}\` (\`${UPSTREAM_SHA}\`) altera arquivos em \`.github/workflows\`, e o token automatico do GitHub nao pode enviar commits com mudancas de workflow. Use o gate local para revisar e aprovar:
@@ -153,8 +193,7 @@ jobs:
 
           Compare: https://github.com/${UPSTREAM_REPO}/compare/${BASE}...${UPSTREAM_SHA}
           EOF
-              gh issue create --title "[upstream-sync] Gate local necessario: ${SHORT}" --label upstream-sync-local --body-file /tmp/local-gate-issue.md
-            fi
+            upsert_gate_issue upstream-sync-local "[upstream-sync] Gate local necessario: ${SHORT} (${NEW_COUNT} commits)" /tmp/local-gate-issue.md
             {
               echo "### Upstream sync gate"
               echo ""
@@ -174,10 +213,7 @@ jobs:
               gh pr comment "$OPEN_FOR_BRANCH" --body "This sync PR now conflicts with upstream \`${SHORT}\`; closing it. See the conflict issue." || true
               gh pr close "$OPEN_FOR_BRANCH" || true
             fi
-            EXISTING_ISSUE="$(gh issue list --state open --label upstream-sync-conflict --limit 100 --json number,title \
-              | jq -r --arg s "$SHORT" '.[] | select(.title | contains($s)) | .number' | head -n 1)"
-            if [ -z "$EXISTING_ISSUE" ]; then
-              cat > /tmp/conflict-issue.md <<EOF
+            cat > /tmp/conflict-issue.md <<EOF
           ## Conflito ao mesclar upstream \`${SHORT}\`
 
           O gate automatico nao conseguiu mesclar \`${UPSTREAM_REPO}@${UPSTREAM_BRANCH}\` (\`${UPSTREAM_SHA}\`) em \`main\`.
@@ -199,8 +235,7 @@ jobs:
 
           Compare: https://github.com/${UPSTREAM_REPO}/compare/${BASE}...${UPSTREAM_SHA}
           EOF
-              gh issue create --title "[upstream-sync] Conflito ao mesclar upstream ${SHORT}" --label upstream-sync-conflict --body-file /tmp/conflict-issue.md
-            fi
+            upsert_gate_issue upstream-sync-conflict "[upstream-sync] Conflito ao mesclar upstream ${SHORT} (${NEW_COUNT} commits)" /tmp/conflict-issue.md
             {
               echo "### Upstream sync gate"
               echo ""
@@ -210,6 +245,7 @@ jobs:
           fi
 
           git push -f origin "$BRANCH"
+          close_gate_issues
 
           if [ -n "$OPEN_FOR_BRANCH" ]; then
             echo "Updated existing sync PR #${OPEN_FOR_BRANCH} with ${SHORT}."
