@@ -53,7 +53,13 @@
             '.diag-btn:focus-visible{outline:2px solid var(--brand-primary);outline-offset:2px;}' +
             '.diag-btn.busy{opacity:0.6;pointer-events:none;}' +
             '.diag-row.busy{opacity:0.6;pointer-events:none;}' +
-            '.diag-code{font-family:ui-monospace,monospace;font-size:18px;font-weight:700;letter-spacing:1px;color:var(--brand-primary);}';
+            '.diag-code{font-family:ui-monospace,monospace;font-size:18px;font-weight:700;letter-spacing:1px;color:var(--brand-primary);}' +
+            '.diag-token{margin-top:14px;padding:13px 14px;border:1px solid var(--border-subtle);border-radius:12px;color:var(--text-primary);}' +
+            '.diag-token .diag-name{display:block;font-size:15px;font-weight:600;}' +
+            '.diag-token .diag-component{display:block;margin-top:4px;font-size:12px;line-height:1.45;color:var(--text-secondary);}' +
+            '.diag-token-actions{margin-top:10px;display:flex;flex-wrap:wrap;}' +
+            '.diag-token-actions .diag-btn{margin:0 8px 8px 0;}' +
+            '.diag-token-input{width:100%;box-sizing:border-box;margin-top:10px;padding:9px 10px;border-radius:8px;border:1px solid var(--border-subtle);background:var(--bg-surface);color:var(--text-primary);font-family:ui-monospace,monospace;font-size:13px;}';
         var s = document.createElement('style');
         s.textContent = css;
         document.head.appendChild(s);
@@ -327,7 +333,130 @@
         document.body.appendChild(bg);
     }
 
-    function render(daemons, descriptions, uploadAvailable, downloadAvailable) {
+    // Log-read token: generate/revoke for a helper that fetches the redacted
+    // logs by itself. The token is shown once; the server keeps only its hash.
+    function copyText(text, input) {
+        function done() { toast(t('common.copied', 'Copied'), 'success'); }
+        function fallback() {
+            if (!input) return;
+            input.focus();
+            input.select();
+            input.setSelectionRange(0, text.length);
+            try { if (document.execCommand('copy')) done(); } catch (e) {}
+        }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(done, fallback);
+        } else {
+            fallback();
+        }
+    }
+
+    function renderReadToken(configured, shownToken) {
+        var mount = $('diagReadToken');
+        if (!mount) return;
+        mount.innerHTML = '';
+        var box = document.createElement('div');
+        box.className = 'diag-token';
+        var name = document.createElement('span');
+        name.className = 'diag-name';
+        name.textContent = t('logs.read_token_title', 'Log-read token');
+        var sub = document.createElement('span');
+        sub.className = 'diag-component';
+        sub.textContent = t('logs.read_token_sub', 'A token your own assistant can use to fetch these redacted logs by itself, without signing in. It can only read logs — nothing else in the car.');
+        var state = document.createElement('span');
+        state.className = 'diag-component';
+        state.textContent = configured
+            ? t('logs.read_token_active', 'A token is active. Generating a new one revokes the old one at once.')
+            : t('logs.read_token_none', 'No token yet.');
+        box.appendChild(name);
+        box.appendChild(sub);
+        box.appendChild(state);
+
+        var actions = document.createElement('div');
+        actions.className = 'diag-token-actions';
+        var genBtn = document.createElement('button');
+        genBtn.type = 'button';
+        genBtn.className = 'diag-btn';
+        genBtn.textContent = configured
+            ? t('logs.read_token_regenerate', 'Generate a new token')
+            : t('logs.read_token_generate', 'Generate token');
+        genBtn.addEventListener('click', function () { readTokenAction(genBtn, 'generate'); });
+        actions.appendChild(genBtn);
+        if (configured) {
+            var revokeBtn = document.createElement('button');
+            revokeBtn.type = 'button';
+            revokeBtn.className = 'diag-btn';
+            revokeBtn.textContent = t('logs.read_token_revoke', 'Revoke token');
+            revokeBtn.addEventListener('click', function () { readTokenAction(revokeBtn, 'revoke'); });
+            actions.appendChild(revokeBtn);
+        }
+        box.appendChild(actions);
+
+        if (shownToken) {
+            var once = document.createElement('span');
+            once.className = 'diag-component';
+            once.textContent = t('logs.read_token_shown_once', 'Copy it now: the token is shown only once. Anyone with it can read the redacted logs until you revoke it.');
+            var input = document.createElement('input');
+            input.type = 'text';
+            input.readOnly = true;
+            input.className = 'diag-token-input';
+            input.value = shownToken;
+            var row = document.createElement('div');
+            row.className = 'diag-token-actions';
+            var copyBtn = document.createElement('button');
+            copyBtn.type = 'button';
+            copyBtn.className = 'diag-btn';
+            copyBtn.textContent = t('logs.read_token_copy', 'Copy token');
+            copyBtn.addEventListener('click', function () { copyText(shownToken, input); });
+            var doneBtn = document.createElement('button');
+            doneBtn.type = 'button';
+            doneBtn.className = 'diag-btn';
+            doneBtn.textContent = t('logs.read_token_done', 'Done');
+            doneBtn.addEventListener('click', function () { renderReadToken(true, null); });
+            row.appendChild(copyBtn);
+            row.appendChild(doneBtn);
+            box.appendChild(once);
+            box.appendChild(input);
+            box.appendChild(row);
+        }
+        mount.appendChild(box);
+    }
+
+    function readTokenAction(btn, action) {
+        if (btn.className.indexOf('busy') >= 0) return;
+        btn.className = 'diag-btn busy';
+        fetch('/api/logs/read-token/' + action, { method: 'POST' })
+            .then(function (r) { return r.text().then(function (txt) { return { ok: r.ok, body: txt }; }); })
+            .then(function (resp) {
+                var res = null;
+                try { res = resp.body ? JSON.parse(resp.body) : null; } catch (e) {}
+                if (!resp.ok || !res || res.success !== true) {
+                    btn.className = 'diag-btn';
+                    toast((res && res.error) || t('logs.read_token_failed', "Couldn't do that. Try again."), 'error');
+                    return;
+                }
+                if (action === 'generate' && res.token) {
+                    toast(t('logs.read_token_created', 'Token created'), 'success');
+                    renderReadToken(true, res.token);
+                } else {
+                    toast(t('logs.read_token_revoked', 'Token revoked'), 'success');
+                    renderReadToken(false, null);
+                }
+            })
+            .catch(function () {
+                btn.className = 'diag-btn';
+                toast(t('logs.read_token_failed', "Couldn't do that. Try again."), 'error');
+            });
+    }
+
+    function initReadToken() {
+        fetch('/api/logs/read-token').then(function (r) { return r.json(); }).then(function (res) {
+            if (!res || res.success !== true) return;
+            renderReadToken(res.configured === true, null);
+        }).catch(function () { /* older daemon — no token section */ });
+    }
+
+    function render(daemons, descriptions, uploadAvailable, downloadAvailable, tokenAvailable) {
         var list = $('diagDaemonList');
         var section = $('diagSection');
         if (!list || !section) return;
@@ -404,6 +533,7 @@
             })(daemons[i]);
         }
         section.style.display = '';
+        if (tokenAvailable) initReadToken();
     }
 
     function init() {
@@ -414,9 +544,11 @@
             var inCarApp = typeof window.AndroidBridge !== 'undefined'
                 || document.documentElement.getAttribute('data-android-embed') === '1';
             var downloadAvailable = res.downloadAvailable === true && !inCarApp;
-            if (!uploadAvailable && !downloadAvailable) return;
+            // The token block also shows in the car app: generating it there is fine.
+            var tokenAvailable = res.downloadAvailable === true;
+            if (!uploadAvailable && !downloadAvailable && !tokenAvailable) return;
             injectStyles();
-            render(res.daemons, res.descriptions || {}, uploadAvailable, downloadAvailable);
+            render(res.daemons, res.descriptions || {}, uploadAvailable, downloadAvailable, tokenAvailable);
         }).catch(function () { /* endpoint missing on old daemon — stay hidden */ });
     }
 

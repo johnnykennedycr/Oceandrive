@@ -27,6 +27,9 @@ import java.util.zip.ZipOutputStream;
  *   POST /api/logs/upload?daemon=camera → {code} | {error}
  *   GET  /api/logs/download?daemon=camera → redacted log attachment
  *   GET  /api/logs/download-all          → ZIP of all non-empty redacted daemon logs
+ *   GET  /api/logs/read-token            → {configured, createdAt, lastUsedAt}
+ *   POST /api/logs/read-token/generate   → {token} (shown once; replaces any current token)
+ *   POST /api/logs/read-token/revoke     → {configured:false}
  *   GET|POST /api/logs/level             → {minLevel, savedLevel} (also /api/settings/logging)
  *
  * /upload stays hard-blocked in public mode (mirrors /api/update/install): a tunnel
@@ -35,6 +38,14 @@ import java.util.zip.ZipOutputStream;
  * log from their phone — behind AuthMiddleware plus the step-up lock when it is on
  * (same pattern as backup export), and each granted download is logged.
  * /available is read-only.
+ *
+ * The two downloads also accept the owner's log-read token (Authorization:
+ * Bearer odlog_…, see AuthMiddleware.LOG_READ_ROUTES) so a helper the owner
+ * gave it to can fetch the redacted log without a session or the step-up
+ * prompt. That token authorizes nothing else — not upload, not level, not
+ * managing itself (HttpServer requires a real session for /read-token) — and
+ * each token read is rate-capped and logged as via=log-token. With no token
+ * configured, behaviour is exactly the session + step-up path above.
  */
 public class LogsApiHandler {
 
@@ -57,6 +68,19 @@ public class LogsApiHandler {
         }
         if (path.split("\\?", 2)[0].equals("/api/logs/level")) {
             return handleLevel(method, body, out);
+        }
+        String pathOnly = path.split("\\?", 2)[0];
+        if (pathOnly.equals("/api/logs/read-token") && method.equals("GET")) {
+            handleReadTokenStatus(out);
+            return true;
+        }
+        if (pathOnly.equals("/api/logs/read-token/generate") && method.equals("POST")) {
+            handleReadTokenGenerate(out);
+            return true;
+        }
+        if (pathOnly.equals("/api/logs/read-token/revoke") && method.equals("POST")) {
+            handleReadTokenRevoke(out);
+            return true;
         }
         return false;
     }
@@ -125,12 +149,21 @@ public class LogsApiHandler {
             r.put("daemons", arr);
             // Additive API field: older clients can continue consuming daemons[].
             r.put("descriptions", descriptions);
+            r.put("readTokenConfigured", com.overdrive.app.auth.LogReadToken.isConfigured());
         } catch (Exception ignored) {}
         HttpResponse.sendJson(out, r.toString());
     }
 
     private static void handleDownload(String path, OutputStream out) throws Exception {
-        if (!StepUpGate.requireWhenEnabled("logs", Messages.get("stepup.download_logs"), out)) return;
+        boolean viaToken = AuthMiddleware.isLogTokenAuthorized(
+                "GET", "/api/logs/download", HttpServer.callerAuthHeader());
+        if (viaToken) {
+            if (!com.overdrive.app.auth.LogReadToken.tryAcquireRead()) {
+                HttpResponse.sendJson(out, 429,
+                        "{\"success\":false,\"error\":\"Log read rate limit reached. Try again later.\"}");
+                return;
+            }
+        } else if (!StepUpGate.requireWhenEnabled("logs", Messages.get("stepup.download_logs"), out)) return;
         String daemon = queryParam(path, "daemon");
         String logPath = DaemonLogPaths.pathFor(daemon);
         if (logPath == null) {
@@ -153,6 +186,7 @@ public class LogsApiHandler {
         String safeDaemon = daemon == null ? "daemon" : daemon.replaceAll("[^a-zA-Z0-9._-]", "_");
         String filename = "overdrive-" + safeDaemon + "-log-" + date + ".txt";
         CameraDaemon.log("Log download granted: daemon=" + safeDaemon
+                + " via=" + (viaToken ? "log-token" : "session")
                 + " publicMode=" + CameraDaemon.isPublicMode());
         HttpResponse.sendAttachmentNoStoreHeaders(out, "text/plain; charset=utf-8", filename);
         out.write(content.getBytes(java.nio.charset.StandardCharsets.UTF_8));
@@ -160,7 +194,15 @@ public class LogsApiHandler {
     }
 
     private static void handleDownloadAll(OutputStream out) throws Exception {
-        if (!StepUpGate.requireWhenEnabled("logs", Messages.get("stepup.download_logs"), out)) return;
+        boolean viaToken = AuthMiddleware.isLogTokenAuthorized(
+                "GET", "/api/logs/download-all", HttpServer.callerAuthHeader());
+        if (viaToken) {
+            if (!com.overdrive.app.auth.LogReadToken.tryAcquireRead()) {
+                HttpResponse.sendJson(out, 429,
+                        "{\"success\":false,\"error\":\"Log read rate limit reached. Try again later.\"}");
+                return;
+            }
+        } else if (!StepUpGate.requireWhenEnabled("logs", Messages.get("stepup.download_logs"), out)) return;
         String date = new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
                 .format(new java.util.Date());
         // One log in memory at a time: each is read, redacted and compressed before the next.
@@ -188,11 +230,47 @@ public class LogsApiHandler {
             return;
         }
         CameraDaemon.log("Log download granted: daemon=all entries=" + entries
+                + " via=" + (viaToken ? "log-token" : "session")
                 + " publicMode=" + CameraDaemon.isPublicMode());
         HttpResponse.sendAttachmentNoStoreHeaders(
                 out, "application/zip", "overdrive-logs-" + date + ".zip");
         out.write(bytes.toByteArray());
         out.flush();
+    }
+
+    // Managing the log-read token needs a real session (HttpServer checks the
+    // JWT for /api/logs/read-token*) plus the step-up lock when it is on, the
+    // same pattern as creating a Shortcut token. The token itself is never
+    // logged and only its hash is stored (LogReadToken).
+    private static void handleReadTokenStatus(OutputStream out) throws Exception {
+        JSONObject r = com.overdrive.app.auth.LogReadToken.status();
+        r.put("success", true);
+        HttpResponse.sendJsonNoCors(out, r.toString());
+    }
+
+    private static void handleReadTokenGenerate(OutputStream out) throws Exception {
+        if (!StepUpGate.requireWhenEnabled("logs", Messages.get("stepup.create_log_read_token"), out)) return;
+        String token = com.overdrive.app.auth.LogReadToken.generate();
+        if (token == null) {
+            HttpResponse.sendJsonNoCors(out, 500, new JSONObject().put("success", false)
+                    .put("error", Messages.get("errors.log_read_token_unavailable")).toString());
+            return;
+        }
+        CameraDaemon.log("Log read token generated (previous token, if any, revoked)");
+        JSONObject r = com.overdrive.app.auth.LogReadToken.status();
+        r.put("success", true);
+        // Shown once: only the hash stays on the head unit.
+        r.put("token", token);
+        HttpResponse.sendJsonNoCors(out, r.toString());
+    }
+
+    private static void handleReadTokenRevoke(OutputStream out) throws Exception {
+        if (!StepUpGate.requireWhenEnabled("logs", Messages.get("stepup.revoke_log_read_token"), out)) return;
+        boolean ok = com.overdrive.app.auth.LogReadToken.revoke();
+        if (ok) CameraDaemon.log("Log read token revoked");
+        JSONObject r = com.overdrive.app.auth.LogReadToken.status();
+        r.put("success", ok);
+        HttpResponse.sendJsonNoCors(out, ok ? 200 : 404, r.toString());
     }
 
     private static void handleUpload(String path, OutputStream out) throws Exception {

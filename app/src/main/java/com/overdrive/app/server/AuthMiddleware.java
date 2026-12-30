@@ -288,6 +288,49 @@ public class AuthMiddleware {
     }
 
     /**
+     * Log-read token: the only requests the owner's {@code odlog_} bearer may authorize.
+     * Exact method + path, the two redacted-log downloads. Anything else carrying one
+     * falls through to the normal check, where it is not a session JWT and is refused.
+     * Managing the token (generate/revoke) is deliberately not on this list.
+     */
+    static final java.util.Set<String> LOG_READ_ROUTES = java.util.Collections.unmodifiableSet(
+            new HashSet<>(Arrays.asList(
+                    "GET /api/logs/download",
+                    "GET /api/logs/download-all")));
+
+    /** Whether the route is on the log-read allowlist (pure; unit-tested). */
+    static boolean isLogReadRoute(String method, String pathOnly) {
+        return method != null && pathOnly != null
+                && LOG_READ_ROUTES.contains(method + " " + pathOnly);
+    }
+
+    /**
+     * True when the request is an allowlisted log-download route carrying the current
+     * log-read token in {@code Authorization: Bearer} (never a cookie, never the query
+     * string). A presented-but-wrong log token on those routes is logged, throttled;
+     * the token itself never is.
+     */
+    public static boolean isLogTokenAuthorized(String method, String pathOnly, String authHeader) {
+        if (!isLogReadRoute(method, pathOnly)) return false;
+        if (authHeader == null || !authHeader.startsWith("Bearer ")) return false;
+        String token = authHeader.substring(7).trim();
+        if (!com.overdrive.app.auth.LogReadToken.looksLikeToken(token)) return false;
+        boolean ok = com.overdrive.app.auth.LogReadToken.validate(token);
+        if (!ok) logRefusedLogToken(method, pathOnly);
+        return ok;
+    }
+
+    // Refused log-token presentations, logged once a minute so a scanner can't flood the log.
+    private static volatile long logTokenRefusedLoggedAtMs = 0L;
+
+    private static void logRefusedLogToken(String method, String pathOnly) {
+        long now = System.currentTimeMillis();
+        if (now - logTokenRefusedLoggedAtMs >= 0 && now - logTokenRefusedLoggedAtMs < 60_000L) return;
+        logTokenRefusedLoggedAtMs = now;
+        log("Log read token refused for " + method + " " + pathOnly);
+    }
+
+    /**
      * Require a valid JWT with no public-path or loopback fallback.
      * Use this for sensitive surfaces where same-device shell access must not
      * silently become browser control.

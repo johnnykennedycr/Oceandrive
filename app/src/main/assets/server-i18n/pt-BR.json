@@ -1671,6 +1671,8 @@
     "description": "Painel do veículo, monitoramento e alertas para o seu BYD"
   },
   "stepup": {
-    "download_logs": "Baixar os logs dos daemons"
+    "download_logs": "Baixar os logs dos daemons",
+    "create_log_read_token": "Criar um token de leitura de log",
+    "revoke_log_read_token": "Revogar o token de leitura de log"
   }
 }

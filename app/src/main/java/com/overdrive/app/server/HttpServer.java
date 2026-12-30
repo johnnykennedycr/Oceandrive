@@ -615,6 +615,7 @@ public class HttpServer {
                     return PUBLIC;
                 }
                 return AuthMiddleware.isShortcutAuthorized(method, pathOnly, authHeader)
+                        || AuthMiddleware.isLogTokenAuthorized(method, pathOnly, authHeader)
                         || checkAuth(path, authHeader) ? ADMITTED : REFUSED;
             } catch (Exception unexpected) {
                 return ADMITTED; // the route's own check runs after the read and fails as before
@@ -1228,7 +1229,11 @@ public class HttpServer {
             boolean sessionsRequest = pathOnly.equals("/api/auth/sessions") || pathOnly.startsWith("/api/auth/sessions/")
                     // #1483: managing Shortcut tokens needs a real browser session too.
                     || pathOnly.equals("/api/auth/shortcut-tokens")
-                    || pathOnly.startsWith("/api/auth/shortcut-tokens/");
+                    || pathOnly.startsWith("/api/auth/shortcut-tokens/")
+                    // Managing the log-read token likewise: the token itself must never
+                    // be able to regenerate or revoke itself.
+                    || pathOnly.equals("/api/logs/read-token")
+                    || pathOnly.startsWith("/api/logs/read-token/");
             if (sessionsRequest && !method.equals("GET") && !method.equals("OPTIONS")
                     && !GenAiRequestSecurity.isAllowedOrigin(originHeader, hostHeader, forwardedHostHeader)) {
                 HttpResponse.sendError(out, 403, "Forbidden origin");
@@ -1310,7 +1315,9 @@ public class HttpServer {
                     || pathOnly.startsWith("/api/factory-dvr/");
             // #1483: an iPhone Shortcut token authorizes only the exact climate routes.
             boolean shortcutAuthorized = AuthMiddleware.isShortcutAuthorized(method, pathOnly, authHeader);
-            boolean authenticated = shortcutAuthorized || (remoteDevRequest || genAiRequest || wireGuardRequest
+            // The log-read token authorizes only the exact redacted-log downloads.
+            boolean logTokenAuthorized = AuthMiddleware.isLogTokenAuthorized(method, pathOnly, authHeader);
+            boolean authenticated = shortcutAuthorized || logTokenAuthorized || (remoteDevRequest || genAiRequest || wireGuardRequest
                     || remoteAccessRequest
                     || widgetWriteRequest || dashboardBuilderRequest || briefingRequest || secretRequest || sessionsRequest
                     || factoryDvrRequest || rangeCalibrationWrite || serviceModeRequest || storageFormatApi
@@ -1747,6 +1754,12 @@ public class HttpServer {
     static boolean isLocalSessionCaller() {
         CallerContext c = CALLER.get();
         return c != null && c.loopback && !c.tunnelRelayed && AuthMiddleware.hasValidJwt(c.cookieHeader, c.authHeader);
+    }
+
+    /** The current request's Authorization header as sent; null outside an HTTP request. */
+    public static String callerAuthHeader() {
+        CallerContext c = CALLER.get();
+        return c == null ? null : c.authHeader;
     }
 
     /** The caller holds a valid session (any network, tunnels included). */
