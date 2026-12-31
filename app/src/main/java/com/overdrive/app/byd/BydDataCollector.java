@@ -21267,35 +21267,69 @@ public class BydDataCollector {
 
     // --- Tailgate ---
 
+    /**
+     * Local tailgate open. DiLink 5 keeps its own rail; elsewhere {@link TailgateOpenPolicy} owns
+     * the order and the proof: voiceCtlBackDoor(1) first, its feature-id form only when that call
+     * was not accepted, then the bodywork BACK_DOOR_TRIGGER — each followed by a bounded read of
+     * the lid state, because on a Dolphin GS (DiLink 3) the voice call returns 0 and moves nothing,
+     * which used to report SUCCESS and keep the router off its cloud fallback. The router still
+     * decides SDK vs cloud and only runs this leg unlocked (or DiLink 5 ACC-on parked), so the
+     * alarm protection is unchanged.
+     */
     public boolean openTailgate() {
         if (isDiLink5Vehicle()) return diLink5BackDoorCommand(1, "open");
-        // Method 1: SettingDevice.voiceCtlBackDoor(1)
-        if (settingDevice != null) {
-            if (drivingSafetyBlocked(DrivingSafetyGuard.GUARD_TRUNK)) return false;
-            if (BydDeviceHelper.invokeFirstAvailableIntMethod(
-                    settingDevice, 1, "voiceCtlBackDoor")) {
-                logger.info("openTailgate voiceCtlBackDoor(1) invoked");
-                return true;
+        final boolean rightHandDrive = isRightHandDriveForDoorMapping();
+        return TailgateOpenPolicy.open(new TailgateOpenPolicy.Port() {
+            @Override public boolean safetyBlocked() {
+                return drivingSafetyBlocked(DrivingSafetyGuard.GUARD_TRUNK);
             }
-            try {
-                if (BydDeviceHelper.sendSetCommand(
-                        settingDevice,
-                        BydFeatureIds.SETTING_VOICE_CTRL_BACK_DOOR_SET,
-                        1)) {
-                    return true;
+
+            @Override public boolean attempt(TailgateOpenPolicy.Method method) {
+                switch (method) {
+                    case VOICE_CTL:
+                        return settingDevice != null
+                                && BydDeviceHelper.invokeFirstAvailableIntMethod(
+                                        settingDevice, 1, "voiceCtlBackDoor");
+                    case SETTING_FEATURE: {
+                        if (settingDevice == null) return false;
+                        int code = BydDeviceHelper.sendSetCommandRaw(
+                                settingDevice,
+                                BydFeatureIds.SETTING_VOICE_CTRL_BACK_DOOR_SET,
+                                1);
+                        logger.info("openTailgate SETTING_VOICE_CTRL_BACK_DOOR_SET=1 raw=" + code);
+                        return code >= 0;
+                    }
+                    case BACK_DOOR_TRIGGER: {
+                        int code = BydDeviceHelper.sendSetCommandRaw(
+                                bodyworkDevice, BydFeatureIds.BODY_BACK_DOOR_TRIGGER, 1);
+                        logger.info("openTailgate BACK_DOOR_TRIGGER=1 raw=" + code);
+                        return code >= 0;
+                    }
+                    default:
+                        return false;
                 }
-            } catch (Exception e) {
-                logger.debug("openTailgate sendSetCommand failed: " + e.getMessage());
             }
-        }
-        // Method 2: Bodywork BACK_DOOR_TRIGGER
-        if (drivingSafetyBlocked(DrivingSafetyGuard.GUARD_TRUNK)) return false;
-        try {
-            return BydDeviceHelper.sendSetCommand(bodyworkDevice, BydFeatureIds.BODY_BACK_DOOR_TRIGGER, 1);
-        } catch (Exception e) {
-            logger.debug("openTailgate BACK_DOOR_TRIGGER failed: " + e.getMessage());
-            return false;
-        }
+
+            @Override public int readTrunkState() {
+                return readDoorOpenState(BodyworkConstants.AREA_TRUNK, rightHandDrive);
+            }
+
+            @Override public long elapsedMs() {
+                return SystemClock.elapsedRealtime();
+            }
+
+            @Override public void sleep(long millis) throws InterruptedException {
+                Thread.sleep(millis);
+            }
+
+            @Override public void log(String message) {
+                logger.info(message);
+            }
+
+            @Override public void warn(String message) {
+                logger.warn(message);
+            }
+        });
     }
 
     public boolean closeTailgate() {
