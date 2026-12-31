@@ -25,6 +25,7 @@ import kotlin.math.min
 data class ResolvedLook(
     val look: ThemeChoice,
     val night: Boolean,
+    val liquid: Boolean,
     val glassLook: GlassThemeSpec.Look,
     val accent: Int,
     val onAccent: Int,
@@ -94,12 +95,18 @@ object LookResolver {
 
     fun resolve(context: Context, cfg: LookConfig, state: ConfigCarState): ResolvedLook {
         val night = isCarNight(state)
-        val effectiveLook: GlassThemeSpec.Look = when (cfg.theme) {
+        // Liquid Glass is a palette over the chosen theme: pearl glass by day, minimal charcoal by
+        // night, following the same car day/night signal. Layout family and widgets do not change,
+        // and switching it off resolves exactly as before.
+        val liquid = cfg.liquidGlass
+        val effectiveLook: GlassThemeSpec.Look = if (liquid) {
+            if (night) GlassThemeSpec.Look.GLASS else GlassThemeSpec.Look.GLASS_DAY
+        } else when (cfg.theme) {
             ThemeChoice.GLASS, ThemeChoice.AUTO -> if (night) GlassThemeSpec.Look.GLASS else GlassThemeSpec.Look.GLASS_DAY
             ThemeChoice.GLASS_DAY -> GlassThemeSpec.Look.GLASS_DAY
             ThemeChoice.CLEAR -> if (night) GlassThemeSpec.Look.CLEAR else GlassThemeSpec.Look.CLEAR
         }
-        val clearNight = cfg.theme == ThemeChoice.CLEAR && night
+        val clearNight = !liquid && cfg.theme == ThemeChoice.CLEAR && night
         val dayLook = effectiveLook == GlassThemeSpec.Look.GLASS_DAY || (effectiveLook == GlassThemeSpec.Look.CLEAR && !night)
 
         // Accent resolution: fixed colour, car paint, wallpaper, ambient light, or Pace.
@@ -109,9 +116,12 @@ object LookResolver {
             else -> cfg.accent.color
         }
         if (accent == 0) accent = cfg.accent.color
-        if (cfg.matchWallpaper) state.wallpaperColor?.let { accent = it }
-        if (cfg.accentMatchAmbient && state.ambientArgb != 0) accent = state.ambientArgb
+        var liquidAccent = liquid
+        if (liquid) accent = if (night) LIQUID_NIGHT_ACCENT else LIQUID_DAY_ACCENT
+        if (cfg.matchWallpaper) state.wallpaperColor?.let { accent = it; liquidAccent = false }
+        if (cfg.accentMatchAmbient && state.ambientArgb != 0) { accent = state.ambientArgb; liquidAccent = false }
         if (cfg.accentPace && (state.speedKmh > 1f || state.speedLimitKmh > 0)) {
+            liquidAccent = false
             val limit = if (state.speedLimitKmh > 0) state.speedLimitKmh.toFloat() else cfg.paceNoLimit.toFloat()
             val ratio = if (limit > 0f) state.speedKmh / limit else 0f
             accent = when {
@@ -129,19 +139,24 @@ object LookResolver {
         val spec = GlassThemeSpec(
             look = effectiveLook,
             accent = accent,
-            style = if (cfg.glassStyle == GlassStyle.LENS) GlassThemeSpec.Style.LENS else GlassThemeSpec.Style.FROSTED,
+            style = if (liquid || cfg.glassStyle == GlassStyle.LENS) GlassThemeSpec.Style.LENS else GlassThemeSpec.Style.FROSTED,
             transparency = (cfg.transparency * 100f).toInt().coerceIn(0, 100),
             blur = cfg.blur.toInt().coerceIn(0, GlassThemeSpec.BLUR_MAX)
         )
         val widgetTheme = GlassTheme.of(night, spec)
-        val glow = if (widgetTheme.glowAccent != 0) widgetTheme.glowAccent else accent
+        val glow = when {
+            liquidAccent -> if (night) LIQUID_NIGHT_GLOW else LIQUID_DAY_GLOW
+            widgetTheme.glowAccent != 0 -> widgetTheme.glowAccent
+            else -> accent
+        }
         val baseTokens = when {
+            liquid -> if (night) liquidNightTokens() else liquidDayTokens()
             clearNight -> clearNightTokens()
             effectiveLook == GlassThemeSpec.Look.GLASS -> GlassCardTokens.NIGHT
             effectiveLook == GlassThemeSpec.Look.GLASS_DAY -> GlassCardTokens.DAY
             else -> if (night) clearNightTokens() else GlassCardTokens.CLEAR
         }
-        val radius = 26f * cfg.corners.scale
+        val radius = (if (liquid) 30f else 26f) * cfg.corners.scale
         val depth = (0.45f + cfg.glassDepth * 0.9f).coerceIn(0.4f, 1.4f)
         val tokens = baseTokens
             .withAccent(accent, glow)
@@ -150,7 +165,17 @@ object LookResolver {
         val day = effectiveLook == GlassThemeSpec.Look.GLASS_DAY || (effectiveLook == GlassThemeSpec.Look.CLEAR && !night)
         val bgTop: Int; val bgBottom: Int; val panel: Int; val panelAlt: Int; val stroke: Int
         val text: Int; val muted: Int; val faint: Int; val chip: Int
-        if (day) {
+        if (liquid && day) {
+            // Pearl / sky ground, graphite ink on near-white glass, teal accent.
+            bgTop = 0xFFF6FAFC.toInt(); bgBottom = 0xFFD9EAF1.toInt()
+            panel = 0xB8FFFFFF.toInt(); panelAlt = 0xFFEAF3F7.toInt(); stroke = 0x405A8296
+            text = 0xFF1C2733.toInt(); muted = 0x9E1C2733.toInt(); faint = 0x6B1C2733.toInt(); chip = 0xFFFFFFFF.toInt()
+        } else if (liquid) {
+            // Matte charcoal, near-invisible cards, electric blue accent.
+            bgTop = 0xFF191C21.toInt(); bgBottom = 0xFF0A0C0F.toInt()
+            panel = 0xE014171C.toInt(); panelAlt = 0xFF1E2229.toInt(); stroke = 0x1AFFFFFF
+            text = 0xFFF2F5F8.toInt(); muted = 0x99F2F5F8.toInt(); faint = 0x61F2F5F8.toInt(); chip = 0x12FFFFFF
+        } else if (day) {
             bgTop = if (effectiveLook == GlassThemeSpec.Look.CLEAR) 0xFFF7F8FA.toInt() else 0xFFF4F7F5.toInt()
             bgBottom = if (effectiveLook == GlassThemeSpec.Look.CLEAR) 0xFFEEF1F4.toInt() else 0xFFE8EEEB.toInt()
             panel = 0xFFFDFEFE.toInt(); panelAlt = 0xFFF3F6F4.toInt(); stroke = 0xFFD4DED9.toInt()
@@ -167,6 +192,7 @@ object LookResolver {
         return ResolvedLook(
             look = cfg.theme,
             night = if (day) false else true,
+            liquid = liquid,
             glassLook = effectiveLook,
             accent = accent,
             onAccent = onAccent,
@@ -179,6 +205,50 @@ object LookResolver {
             danger = tokens.danger, warn = tokens.warn, good = tokens.good
         )
     }
+
+    private val LIQUID_DAY_ACCENT = 0xFF0B7E6E.toInt()
+    private val LIQUID_DAY_GLOW = 0xFF17B79E.toInt()
+    private val LIQUID_NIGHT_ACCENT = 0xFF3D8BFF.toInt()
+    private val LIQUID_NIGHT_GLOW = 0xFF63A8FF.toInt()
+
+    // Static gradients/edges only (no live blur): the card glass recipe composes these once per layout.
+    private fun liquidDayTokens(): GlassCardTokens = GlassCardTokens(
+        ink = 0xFF1C2733.toInt(), ink2 = 0xA81C2733.toInt(), ink3 = 0x7A1C2733.toInt(), ink4 = 0x2E1C2733,
+        accent = LIQUID_DAY_ACCENT, glow = LIQUID_DAY_GLOW, good = 0xFF12805C.toInt(), warn = 0xFFB25E09.toInt(),
+        warnGlow = 0xFFE08A12.toInt(), danger = 0xFFC22E2E.toInt(), dangerGlow = 0xFFE5342B.toInt(),
+        regen = 0xFF1C6FD6.toInt(), fuel = 0xFFCF9410.toInt(),
+        glassTop = 0xB8FFFFFF.toInt(), glassBot = 0x8CD8EAF2.toInt(),
+        edgeHi = 0xF2FFFFFF.toInt(), edgeLo = 0x2E466E82, etch = 0x14285064,
+        shadowColor = 0xFF5A7A8C.toInt(),
+        shadowFar = GlassCardTokens.Shadow(24f, 48f, -24f, .20f),
+        shadowNear = GlassCardTokens.Shadow(8f, 18f, -12f, .14f),
+        sheen = 0x8CFFFFFF.toInt(), sheenStop = .45f,
+        onAccent = Color.WHITE,
+        fillOn = 0x0D1C3C50, fillCtl = 0x0D1C3C50, fillTog = 0x0B1C3C50,
+        chipFill = 0x1A0B7E6E, chipRing = 0x400B7E6E,
+        playTop = 0xFF0E9B84.toInt(), playInk = Color.WHITE,
+        light = true, flat = false, radius = 30f, depth = 1f, faces = null,
+        partner = 0xFF0B7E6E.toInt(), cast = 0xFF7FB6CC.toInt()
+    )
+
+    private fun liquidNightTokens(): GlassCardTokens = GlassCardTokens(
+        ink = 0xFFF2F5F8.toInt(), ink2 = 0x9EF2F5F8.toInt(), ink3 = 0x66F2F5F8.toInt(), ink4 = 0x29F2F5F8,
+        accent = LIQUID_NIGHT_ACCENT, glow = LIQUID_NIGHT_GLOW, good = 0xFF3ECF8E.toInt(), warn = 0xFFFFB454.toInt(),
+        warnGlow = 0xFFFFA23A.toInt(), danger = 0xFFFF8A7A.toInt(), dangerGlow = 0xFFFF5A4F.toInt(),
+        regen = 0xFF63A8FF.toInt(), fuel = 0xFFF6C343.toInt(),
+        glassTop = 0x12FFFFFF, glassBot = 0x05FFFFFF,
+        edgeHi = 0x47FFFFFF, edgeLo = 0x99000000.toInt(), etch = 0x12FFFFFF,
+        shadowColor = Color.BLACK,
+        shadowFar = GlassCardTokens.Shadow(18f, 40f, -24f, .45f),
+        shadowNear = GlassCardTokens.Shadow(6f, 14f, -10f, .30f),
+        sheen = 0x0FFFFFFF, sheenStop = .35f,
+        onAccent = Color.WHITE,
+        fillOn = 0x0FFFFFFF, fillCtl = 0x0DFFFFFF, fillTog = 0x0BFFFFFF,
+        chipFill = 0x243D8BFF, chipRing = 0x593D8BFF,
+        playTop = 0xFF63A8FF.toInt(), playInk = Color.WHITE,
+        light = false, flat = false, radius = 30f, depth = 1f, faces = null,
+        partner = 0xFF1B5FD9.toInt(), cast = 0xFF8FA3B8.toInt()
+    )
 
     private fun clearNightTokens(): GlassCardTokens {
         val n = GlassCardTokens.NIGHT
@@ -331,9 +401,20 @@ class LauncherBackgroundView(context: Context) : View(context) {
             canvas.drawColor(0xFF05100D.toInt()); return
         }
         // Base gradients are cached: onDraw can run for the animated wallpaper.
-        val key = "${p.bgTop}:${p.bgBottom}:${p.accent}:${p.night}:${p.isLight}:${w.toInt()}x${h.toInt()}"
+        val key = "${p.bgTop}:${p.bgBottom}:${p.accent}:${p.night}:${p.isLight}:${p.liquid}:${w.toInt()}x${h.toInt()}"
         if (key != baseKey || baseShaders == null) {
             baseKey = key
+            val liquidFields: Array<Shader> = if (!p.liquid) emptyArray<Shader>() else if (p.night) arrayOf<Shader>(
+                RadialGradient(w * 0.30f, h * 0.46f, max(w, h) * 0.50f,
+                    intArrayOf(0x1F2E7CF6, Color.TRANSPARENT), floatArrayOf(0f, 1f), Shader.TileMode.CLAMP),
+                RadialGradient(w * 0.50f, h * 0.50f, max(w, h) * 0.75f,
+                    intArrayOf(Color.TRANSPARENT, 0x61000000), floatArrayOf(0.55f, 1f), Shader.TileMode.CLAMP)
+            ) else arrayOf<Shader>(
+                RadialGradient(w * 0.86f, h * 0.06f, max(w, h) * 0.55f,
+                    intArrayOf(0x597DBEE1, Color.TRANSPARENT), floatArrayOf(0f, 1f), Shader.TileMode.CLAMP),
+                RadialGradient(w * 0.06f, h * 0.98f, max(w, h) * 0.50f,
+                    intArrayOf(0x476ED7C8, Color.TRANSPARENT), floatArrayOf(0f, 1f), Shader.TileMode.CLAMP)
+            )
             baseShaders = arrayOf(
                 LinearGradient(0f, 0f, 0f, h, intArrayOf(p.bgTop, p.bgBottom), floatArrayOf(0f, 1f), Shader.TileMode.CLAMP),
                 RadialGradient(
@@ -345,7 +426,7 @@ class LauncherBackgroundView(context: Context) : View(context) {
                     ),
                     floatArrayOf(0f, 1f), Shader.TileMode.CLAMP
                 )
-            )
+            ) + liquidFields
         }
         val shaders = baseShaders!!
         paint.shader = shaders[0]
@@ -368,10 +449,26 @@ class LauncherBackgroundView(context: Context) : View(context) {
         val t = if (animated) ((SystemClock.uptimeMillis() - start) / 1000f) else 0f
         paint.shader = shaders[1]
         canvas.drawRect(0f, 0f, w, h, paint)
+        // Liquid colour fields: static cached gradients, drawn only over their own reach.
+        if (shaders.size > 3) {
+            paint.shader = shaders[2]
+            if (p.night) {
+                val r = max(w, h) * 0.50f
+                canvas.drawRect(w * 0.30f - r, h * 0.46f - r, w * 0.30f + r, h * 0.46f + r, paint)
+                paint.shader = shaders[3]
+                canvas.drawRect(0f, 0f, w, h, paint)
+            } else {
+                var r = max(w, h) * 0.55f
+                canvas.drawRect(w * 0.86f - r, h * 0.06f - r, w * 0.86f + r, h * 0.06f + r, paint)
+                paint.shader = shaders[3]
+                r = max(w, h) * 0.50f
+                canvas.drawRect(w * 0.06f - r, h * 0.98f - r, w * 0.06f + r, h * 0.98f + r, paint)
+            }
+        }
         paint.shader = null
         if (p.night) {
             // faint floor ellipse under the car
-            stroke.color = withAlpha(p.accent, if (p.isLight) 0.20f else 0.28f)
+            stroke.color = withAlpha(p.accent, if (p.liquid) 0.18f else if (p.isLight) 0.20f else 0.28f)
             stroke.strokeWidth = 1.5f * resources.displayMetrics.density
             tmp.set(w * 0.04f, h * 0.71f, w * 0.62f, h * 0.84f)
             canvas.drawOval(tmp, stroke)
@@ -379,7 +476,7 @@ class LauncherBackgroundView(context: Context) : View(context) {
             tmp.inset(w * 0.04f, h * 0.02f)
             canvas.drawOval(tmp, stroke)
         } else {
-            stroke.color = withAlpha(0xFF000000.toInt(), 0.10f)
+            stroke.color = if (p.liquid) withAlpha(p.accent, 0.16f) else withAlpha(0xFF000000.toInt(), 0.10f)
             stroke.strokeWidth = 1.5f * resources.displayMetrics.density
             tmp.set(w * 0.04f, h * 0.71f, w * 0.62f, h * 0.84f)
             canvas.drawOval(tmp, stroke)

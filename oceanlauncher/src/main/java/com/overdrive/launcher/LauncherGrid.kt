@@ -396,11 +396,35 @@ class CarHeroView(context: Context) : FrameLayout(context) {
                 panelStroke = look.panelStroke, dock = look.panel, dockButton = look.chipBg, chipBg = look.chipBg,
                 text = look.text, textMuted = look.textMuted, accent = look.accent, accentOn = look.onAccent,
                 warn = look.warn, danger = look.danger,
-                road = if (night) 0xFF101B18.toInt() else 0xFFDDE4E1.toInt(),
-                lane = if (night) 0xFF2E453E.toInt() else 0xFFB8C6C0.toInt(),
-                mapBg = if (night) 0xFF0C1513.toInt() else 0xFFE9EEEB.toInt(),
-                mapRoad = if (night) 0xFF22322D.toInt() else 0xFFFFFFFF.toInt(),
-                mapRoadEdge = if (night) 0xFF334A42.toInt() else 0xFFC9D4CF.toInt(),
+                road = when {
+                    look.liquid && night -> 0xFF14171C.toInt()
+                    look.liquid -> 0xFFDCE9F0.toInt()
+                    night -> 0xFF101B18.toInt()
+                    else -> 0xFFDDE4E1.toInt()
+                },
+                lane = when {
+                    look.liquid && night -> 0xFF2C333E.toInt()
+                    look.liquid -> 0xFFA9C6D4.toInt()
+                    night -> 0xFF2E453E.toInt()
+                    else -> 0xFFB8C6C0.toInt()
+                },
+                mapBg = when {
+                    look.liquid && night -> 0xFF101318.toInt()
+                    look.liquid -> 0xFFE4EEF4.toInt()
+                    night -> 0xFF0C1513.toInt()
+                    else -> 0xFFE9EEEB.toInt()
+                },
+                mapRoad = when {
+                    look.liquid && night -> 0xFF232933.toInt()
+                    night -> 0xFF22322D.toInt()
+                    else -> 0xFFFFFFFF.toInt()
+                },
+                mapRoadEdge = when {
+                    look.liquid && night -> 0xFF333C48.toInt()
+                    look.liquid -> 0xFFC3D5DF.toInt()
+                    night -> 0xFF334A42.toInt()
+                    else -> 0xFFC9D4CF.toInt()
+                },
                 mapPark = if (night) 0xFF12261F.toInt() else 0xFFD5E8DC.toInt(),
                 mapWater = if (night) 0xFF102535.toInt() else 0xFFC5DEF3.toInt(),
                 carBody = if (night) 0xFFE6EAF1.toInt() else 0xFF44546E.toInt(),

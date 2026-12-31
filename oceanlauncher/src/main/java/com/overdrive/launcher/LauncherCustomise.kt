@@ -244,6 +244,10 @@ class CustomiseOverlay(
 
     private fun buildTheme() {
         header("Tema e cores", "Escolha o visual do OceanLauncher. Tudo aqui aparece na Home e nos cartões na hora.")
+        body.addView(SwitchRow(context, "Liquid Glass", "Vidro claro de dia e mínimo escuro à noite, seguindo o dia/noite do carro. Desligado volta ao tema abaixo, sem mudar o layout.", cfg.liquidGlass, look) { on ->
+            applyConfig({ it.copy(liquidGlass = on) })
+            select(section)
+        })
         sectionTitle("Tema")
         horizontalCards(listOf(
             Triple("Glass", "Noite e dia · padrão", cfg.theme == ThemeChoice.GLASS),

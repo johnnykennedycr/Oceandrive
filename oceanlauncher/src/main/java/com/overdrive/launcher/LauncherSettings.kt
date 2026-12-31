@@ -581,6 +581,8 @@ object Presets {
 
 data class LookConfig(
     val theme: ThemeChoice = ThemeChoice.AUTO,
+    // Liquid Glass palette over the chosen theme (on unless switched off in Tema e cores).
+    val liquidGlass: Boolean = true,
     val accent: AccentChoice = AccentChoice.MINT,
     val accentPaint: Int = 0,
     val accentColour: Int = 0xFF5DDBB6.toInt(),
@@ -704,7 +706,7 @@ class LauncherPrefs(context: Context) {
         val clock24 = shell.getInt("clock_24", -1)
         val idle = shell.getString("idle_fade", "10s") ?: "10s"
         return LookConfig(
-            theme = theme, accent = accent,
+            theme = theme, liquidGlass = shell.getBoolean("liquid_glass", true), accent = accent,
             accentPaint = shell.getInt("accent_paint", 0),
             accentColour = shell.getInt("accent_colour", 0xFF5DDBB6.toInt()),
             accentMatchAmbient = shell.getBoolean("accent_match_ambient", false),
@@ -738,6 +740,7 @@ class LauncherPrefs(context: Context) {
     fun saveLook(c: LookConfig) {
         val e = shell.edit()
             .putString("theme", c.theme.wire)
+            .putBoolean("liquid_glass", c.liquidGlass)
             .putString("accent", c.accent.wire)
             .putInt("accent_paint", c.accentPaint)
             .putInt("accent_colour", c.accentColour)
