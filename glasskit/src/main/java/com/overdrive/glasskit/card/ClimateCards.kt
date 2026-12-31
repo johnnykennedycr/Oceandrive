@@ -93,8 +93,8 @@ class ClimateFace(ctx: Context) : CardFace(ctx) {
                 val k = min(1f, st.scale(iBig))
                 bigSize = (if (square) 60f else if (shape == GlassShape.LARGE) 86f else 72f) * k
                 bigType(bigSize, (if (square) 28f else 34f) * k)
-                type(cabinP, SEMIBOLD, 19f); cabinP.color = t.ink2
-                type(faint, SEMIBOLD, 16f); faint.color = t.ink3
+                type(cabinP, SEMIBOLD, 21f); cabinP.color = t.ink2
+                type(faint, SEMIBOLD, 19f); faint.color = t.ink3
                 type(text, SEMIBOLD, 18f)
                 layoutButtons()
             }
@@ -315,10 +315,10 @@ class ClimateFace(ctx: Context) : CardFace(ctx) {
                 val right = drawBig(c, pad, bigBaseline(st.top(iBig), bigSize * u), temp, DEG)
                 val r = w - pad
                 if (cabin.isNotEmpty() && r - cabinP.measureText(cabin) > right + 8f * u) {
-                    c.drawText(cabin, r - cabinP.measureText(cabin), rowBottom - 35f * u, cabinP)
+                    c.drawText(cabin, r - cabinP.measureText(cabin), rowBottom - 37f * u, cabinP)
                 }
                 if (outside.isNotEmpty() && r - faint.measureText(outside) > right + 8f * u) {
-                    c.drawText(outside, r - faint.measureText(outside), rowBottom - 11.2f * u, faint)
+                    c.drawText(outside, r - faint.measureText(outside), rowBottom - 13f * u, faint)
                 }
                 drawButtons(c, cs, nowMs, live)
             }

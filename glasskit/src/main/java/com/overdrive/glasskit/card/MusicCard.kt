@@ -84,6 +84,9 @@ class MusicFace(ctx: Context) : CardFace(ctx) {
     private val playGlow = GlowDot()
     private var trackShader: Shader? = null
     private var textX = 0f
+    /** Right edge the title/artist may use (the wide short card keeps the transport beside them). */
+    private var textRight = 0f
+    private var titleSizes = floatArrayOf(30f, 27f)
     private var titleBase = 0f
     private var artistBase = 0f
     private var trackL = 0f
@@ -125,6 +128,8 @@ class MusicFace(ctx: Context) : CardFace(ctx) {
         ctl[0].setEmpty(); ctl[2].setEmpty()
         showTrack = false
         textX = pad
+        textRight = w - pad
+        titleSizes = floatArrayOf(13f)
         type(titleP, SEMIBOLD, 13f)
         titleBase = h - padY
     }
@@ -144,6 +149,8 @@ class MusicFace(ctx: Context) : CardFace(ctx) {
         // a narrow strip keeps play and next
         if (x - textX < 110f * u) { ctl[0].setEmpty(); x = ctl[1].left - gap }
         type(titleP, SEMIBOLD, 19f); type(artistP, SEMIBOLD, 15f); artistP.color = t.ink2
+        textRight = x
+        titleSizes = floatArrayOf(19f)
         trackR = x
         trackL = textX
         trackH = 4f * u
@@ -157,12 +164,20 @@ class MusicFace(ctx: Context) : CardFace(ctx) {
     private fun layoutCard() {
         val compactCard = shape == GlassShape.SQUARE
         val big = shape == GlassShape.LARGE
+        val avail = h - padY * 2 - headerH(true)
+        // A wide two-row card is too short for art over transport (the stack's minimums alone
+        // overflow the glass, stranding the buttons on its bottom edge): the transport rides
+        // beside the words instead, inside the card.
+        if (shape == GlassShape.CARD && avail < 140f * u && w > 460f * u) {
+            layoutWideShort(avail)
+            return
+        }
         val artNat = if (compactCard) 84f else if (big) 150f else 118f
-        st.add((if (compactCard) 16f else 18f) * u, 8f * u, 1f)
-        iRow = st.add(artNat * u, (if (compactCard) 56f else 76f) * u)
-        st.add((if (compactCard) 20f else 22f) * u, 8f * u, 1f)
-        iCtl = st.add(68f * u, 48f * u)
-        st.solve(padY + headerH(true), h - padY * 2 - headerH(true))
+        st.add((if (compactCard) 16f else 18f) * u, 2f * u, 1f)
+        iRow = st.add(artNat * u, (if (compactCard) 44f else 48f) * u)
+        st.add((if (compactCard) 20f else 22f) * u, 2f * u, 1f)
+        iCtl = st.add(68f * u, 40f * u)
+        st.solve(padY + headerH(true), avail)
         var artS = st.height(iRow)
         // a wide card's art may not crowd out the words beside it
         artS = min(artS, (w - pad * 2) * .42f)
@@ -170,13 +185,21 @@ class MusicFace(ctx: Context) : CardFace(ctx) {
         artShadowRect.set(artRect.left, artRect.top + 7f * u, artRect.right, artRect.bottom + 7f * u)
         artShadow.layout(artShadowRect, 20f * u, 30f * u, CardColor.alpha(0xFF000000.toInt(), if (t.light) .25f else .55f))
         textX = artRect.right + (if (compactCard) 16f else 22f) * u
-        type(artistP, SEMIBOLD, if (compactCard) 17f else if (big) 22f else 19f); artistP.color = t.ink2
-        type(titleP, SEMIBOLD, if (compactCard) 23f else if (big) 36f else 30f)
-        type(timeP, BOLD, 15f); timeP.color = t.ink3
+        textRight = w - pad
+        // the words shrink with the art on a short card, so the block stays inside its row
+        val kArt = min(1f, artS / (artNat * u))
+        val kType = 0.72f + 0.28f * kArt
+        val titleBaseSize = (if (compactCard) 23f else if (big) 36f else 30f) * kType
+        titleSizes = if (compactCard) floatArrayOf(titleBaseSize, titleBaseSize * .91f, titleBaseSize * .83f)
+            else if (big) floatArrayOf(titleBaseSize, titleBaseSize * .89f, titleBaseSize * .78f)
+            else floatArrayOf(titleBaseSize, titleBaseSize * .9f)
+        type(artistP, SEMIBOLD, (if (compactCard) 17f else if (big) 22f else 19f) * kType); artistP.color = t.ink2
+        type(titleP, SEMIBOLD, titleBaseSize)
+        type(timeP, BOLD, 15f * kType); timeP.color = t.ink3
         showTrack = true
         val tSize = titleP.textSize
         val aSize = artistP.textSize
-        val trackGap = (if (compactCard) 12f else 16f) * u
+        val trackGap = (if (compactCard) 12f else 16f) * u * kType
         trackH = (if (compactCard) 5f else 6f) * u
         val blockH = tSize * 1.2f + 4f * u + aSize * 1.2f + trackGap + (if (compactCard) trackH else 18f * u)
         val top = artRect.centerY() - blockH / 2f
@@ -191,16 +214,52 @@ class MusicFace(ctx: Context) : CardFace(ctx) {
             trackL = textX + timeP.measureText("00:00") + 12f * u
             trackR = min(trackL + (if (big) 300f else 220f) * u, w - pad - timeP.measureText("00:00") - 12f * u)
         }
-        // transport, centred under the row
-        val cy = st.top(iCtl) + st.height(iCtl) / 2f
+        // transport, centred under the row; never past the glass's bottom padding
         val k = min(1f, st.height(iCtl) / (68f * u))
-        val small = 56f * u * k
-        val bigC = 68f * u * k
+        val bigC = min(68f * u * k, max(28f * u, h - padY - st.top(iCtl)))
+        val small = bigC * 56f / 68f
         val gap = 14f * u
         val cx = w / 2f
+        val cy = min(st.top(iCtl) + st.height(iCtl) / 2f, h - padY - bigC / 2f)
         ctl[1].set(cx - bigC / 2f, cy - bigC / 2f, cx + bigC / 2f, cy + bigC / 2f)
         ctl[0].set(ctl[1].left - gap - small, cy - small / 2f, ctl[1].left - gap, cy + small / 2f)
         ctl[2].set(ctl[1].right + gap, cy - small / 2f, ctl[1].right + gap + small, cy + small / 2f)
+    }
+
+    /** Wide, short (two-row) card: art, words and transport on one row, all inside the glass. */
+    private fun layoutWideShort(avail: Float) {
+        val contentTop = padY + headerH(true)
+        val cy = contentTop + avail / 2f
+        val artS = min(avail - 4f * u, 96f * u).coerceAtLeast(44f * u)
+        artRect.set(pad, cy - artS / 2f, pad + artS, cy + artS / 2f)
+        artShadowRect.set(artRect.left, artRect.top + 7f * u, artRect.right, artRect.bottom + 7f * u)
+        artShadow.layout(artShadowRect, 20f * u, 30f * u, CardColor.alpha(0xFF000000.toInt(), if (t.light) .25f else .55f))
+        textX = artRect.right + 20f * u
+        val bigC = min(64f * u, avail - 8f * u).coerceAtLeast(40f * u)
+        val small = bigC * 52f / 64f
+        val gap = 12f * u
+        val ctlW = small * 2 + bigC + gap * 2
+        val ctlLeft = w - pad - ctlW
+        ctl[0].set(ctlLeft, cy - small / 2f, ctlLeft + small, cy + small / 2f)
+        ctl[1].set(ctlLeft + small + gap, cy - bigC / 2f, ctlLeft + small + gap + bigC, cy + bigC / 2f)
+        ctl[2].set(ctl[1].right + gap, cy - small / 2f, ctl[1].right + gap + small, cy + small / 2f)
+        textRight = ctlLeft - 18f * u
+        titleSizes = floatArrayOf(27f, 24f, 21f)
+        type(titleP, SEMIBOLD, 27f)
+        type(artistP, SEMIBOLD, 18f); artistP.color = t.ink2
+        type(timeP, BOLD, 14f); timeP.color = t.ink3
+        showTrack = true
+        val tSize = titleP.textSize
+        val aSize = artistP.textSize
+        trackH = 6f * u
+        val blockH = tSize * 1.2f + 4f * u + aSize * 1.2f + 12f * u + 18f * u
+        val top = cy - blockH / 2f
+        titleBase = top + tSize
+        artistBase = top + tSize * 1.2f + 4f * u + aSize
+        trackT = top + tSize * 1.2f + 4f * u + aSize * 1.2f + 12f * u + (18f * u - trackH) / 2f
+        trackL = textX + timeP.measureText("00:00") + 10f * u
+        trackR = textRight - timeP.measureText("00:00") - 10f * u
+        if (trackR < trackL + 40f * u) { trackL = textX; trackR = textRight }
     }
 
     override fun bind(data: GlassDataSource, parts: Int): Boolean {
@@ -230,10 +289,10 @@ class MusicFace(ctx: Context) : CardFace(ctx) {
         }
         showPrev = m.canPrev
         showNext = m.canNext
-        val textW = (if (shape == GlassShape.STRIP) trackR - 12f * u else w - pad) - textX
+        val textW = (if (shape == GlassShape.STRIP) trackR - 12f * u else textRight) - textX
         title = if (shape == GlassShape.PILL) ellipsize(rawTitle, titleP, w - pad * 2 - ctl[1].width() - 8f * u)
         else if (shape == GlassShape.STRIP) ellipsize(rawTitle, titleP, textW)
-        else fit(rawTitle, titleP, SEMIBOLD, textW, *(if (shape == GlassShape.SQUARE) floatArrayOf(23f, 21f, 19f) else if (shape == GlassShape.LARGE) floatArrayOf(36f, 32f, 28f) else floatArrayOf(30f, 27f)))
+        else fit(rawTitle, titleP, SEMIBOLD, textW, *titleSizes)
         titleP.color = t.ink
         artist = ellipsize(rawArtist, artistP, textW)
         artBitmap = m.art?.takeIf { !it.isRecycled }
@@ -333,7 +392,7 @@ class MusicFace(ctx: Context) : CardFace(ctx) {
         c.drawText(title, 0, title.length, textX, titleBase, titleP)
         if (artist.isNotEmpty()) c.drawText(artist, 0, artist.length, textX, artistBase, artistP)
         if (showTrack && m?.durationMs ?: 0L > 0L) {
-            if (full) {
+            if (full && trackL > textX) {
                 val cy = trackT + trackH / 2f
                 pos.draw(c, textX, timeP.baselineFor(cy), timeP)
                 dur.draw(c, trackR + 12f * u, timeP.baselineFor(cy), timeP)

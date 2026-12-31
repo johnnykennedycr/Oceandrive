@@ -558,23 +558,23 @@ object SystemBarPainter {
             }
         }
 
-        // Right cluster, left to right: Wi-Fi, 4G, outside temp, battery/range.
-        val liveTone = 0xFF45D483.toInt()
-        val wifiColor = if (wifiOn) liveTone else look.textMuted
-        val wifiBg = if (wifiOn) LookResolver.withAlpha(liveTone, 0.22f) else LookResolver.chipFill(look, 0.35f)
-        itemsRight.add(Item("Wi-Fi", wifiColor, true, 13.5f * s, wifiBg,
+        // Right cluster, left to right: Wi-Fi, 4G, outside temp, battery/range. The radios follow
+        // the panel's own ink (full text tone on, muted off) instead of a fixed live green.
+        val wifiColor = if (wifiOn) look.text else look.textMuted
+        val wifiBg = LookResolver.chipFill(look, if (wifiOn) 0.40f else 0.35f)
+        itemsRight.add(Item("Wi-Fi", wifiColor, true, 15.5f * s, wifiBg,
             "top:wifi", 5) { actions.openWifiPicker() })
 
-        val mobileColor = if (mobileOn) liveTone else look.textMuted
-        val mobileBg = if (mobileOn) LookResolver.withAlpha(liveTone, 0.22f) else LookResolver.chipFill(look, 0.35f)
-        itemsRight.add(Item("4G", mobileColor, true, 13.5f * s, mobileBg,
+        val mobileColor = if (mobileOn) look.text else look.textMuted
+        val mobileBg = LookResolver.chipFill(look, if (mobileOn) 0.40f else 0.35f)
+        itemsRight.add(Item("4G", mobileColor, true, 15.5f * s, mobileBg,
             "top:cell", 5) { actions.toggleRadio("data") })
 
         val outside = snap?.outsideTempC?.takeIf { !it.isNaN() }
             ?: summary?.optJSONObject("env")?.optDouble("tempC", Double.NaN)?.takeIf { it.isFinite() }?.toFloat()
         if (outside != null) {
-            itemsRight.add(Item(String.format(Locale.US, "%.0f\u00B0", outside), look.textMuted, false,
-                13.5f * s, null, "top:temp_out", 4) { actions.openPage("weather") })
+            itemsRight.add(Item(String.format(Locale.US, "%.0f\u00B0", outside), look.text, true,
+                16.5f * s, null, "top:temp_out", 4) { actions.openPage("weather") })
         }
         val soc = snap?.socPct?.takeIf { !it.isNaN() }?.roundToInt()
             ?: summary?.optJSONObject("range")?.optDouble("socPct", Double.NaN)?.takeIf { it.isFinite() }?.roundToInt()
@@ -591,7 +591,7 @@ object SystemBarPainter {
                 val dist = if (miles) (rangeKm * 0.621371f).roundToInt() else rangeKm
                 sb.append(" \u00B7 ").append(dist).append(if (miles) " mi" else " km")
             }
-            itemsRight.add(Item(sb.toString(), look.text, true, 14f * s,
+            itemsRight.add(Item(sb.toString(), look.text, true, 16.5f * s,
                 LookResolver.chipFill(look, 0.40f), "top:battery", 5) { actions.openPage("dashboard") })
         }
 
