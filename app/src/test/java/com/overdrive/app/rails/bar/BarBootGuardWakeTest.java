@@ -7,6 +7,7 @@ import org.junit.Test;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.Paths;
 
 /**
@@ -20,7 +21,15 @@ public class BarBootGuardWakeTest {
     private static final String RECEIVER = "app/src/main/java/com/overdrive/app/receiver/BootReceiver.kt";
 
     private static String read(String path) throws Exception {
-        return new String(Files.readAllBytes(Paths.get(path)), StandardCharsets.UTF_8);
+        // Unit tests run from the app module dir; the paths above are repo-root relative.
+        Path current = Paths.get(System.getProperty("user.dir")).toAbsolutePath();
+        for (int depth = 0; depth < 6 && current != null; depth++, current = current.getParent()) {
+            Path candidate = current.resolve(path);
+            if (Files.isRegularFile(candidate)) {
+                return new String(Files.readAllBytes(candidate), StandardCharsets.UTF_8);
+            }
+        }
+        throw new AssertionError("Missing " + path);
     }
 
     @Test
