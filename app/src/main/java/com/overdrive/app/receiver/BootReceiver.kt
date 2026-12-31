@@ -120,9 +120,14 @@ class BootReceiver : BroadcastReceiver() {
         Log.d(TAG, "Received broadcast: $action")
 
         // lv2-bar: put BYD's bar back if the last session left it hidden, before core starts and brings ours back.
+        // A wake (ACC/IGN-on, or a quickboot repeat of the boot broadcast) restores too, but only while core is
+        // not up: the screen must not stay cut by the last session's overscan during core's start delay.
         if (action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_LOCKED_BOOT_COMPLETED ||
             action == "android.intent.action.QUICKBOOT_POWERON") {
             BarBootGuard.onBoot(context)
+        }
+        if (action == "com.byd.action.ACC_ON" || action == "com.byd.action.IGN_ON") {
+            BarBootGuard.onWake(context, "ACC-on wake")
         }
 
         // Unambiguous ignition edge → publish the cross-process ignition hint FIRST,
