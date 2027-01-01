@@ -1857,9 +1857,9 @@ class OceanLauncherActivity : Activity(), BarHost {
                 }
                 done(if (ok) CardOutcome.CONFIRMED else CardOutcome.UNSUPPORTED)
             }
-            CardAction.MEDIA_PLAY_PAUSE -> { MediaNowService.press(this, "toggle"); done(CardOutcome.CONFIRMED) }
-            CardAction.MEDIA_NEXT -> { MediaNowService.press(this, "next"); done(CardOutcome.CONFIRMED) }
-            CardAction.MEDIA_PREV -> { MediaNowService.press(this, "prev"); done(CardOutcome.CONFIRMED) }
+            CardAction.MEDIA_PLAY_PAUSE -> done(if (MediaNowService.press(this, "toggle")) CardOutcome.CONFIRMED else CardOutcome.REVERTED)
+            CardAction.MEDIA_NEXT -> done(if (MediaNowService.press(this, "next")) CardOutcome.CONFIRMED else CardOutcome.REVERTED)
+            CardAction.MEDIA_PREV -> done(if (MediaNowService.press(this, "prev")) CardOutcome.CONFIRMED else CardOutcome.REVERTED)
             CardAction.DIAL -> {
                 val num = action.text ?: return done(CardOutcome.UNSUPPORTED)
                 val ok = try {

@@ -15,6 +15,7 @@ import android.os.Handler
 import android.os.Looper
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import android.util.Log
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -28,6 +29,7 @@ import java.net.URL
 class MediaNowService : NotificationListenerService() {
 
     companion object {
+        private const val TAG = "OceanMedia"
         const val ACTION_REFRESH = "com.overdrive.launcher.MEDIA_REFRESH"
         private const val ACTION_PRESS = "com.overdrive.launcher.MEDIA_PRESS"
         private const val EXTRA_WHAT = "what"
@@ -52,17 +54,22 @@ class MediaNowService : NotificationListenerService() {
         fun requestRefresh(context: Context) {
             try {
                 context.startService(Intent(context, MediaNowService::class.java).setAction(ACTION_REFRESH))
-            } catch (_: Throwable) {
+            } catch (e: Throwable) {
+                Log.w(TAG, "media refresh request failed", e)
             }
         }
 
-        fun press(context: Context, what: String) {
-            try {
+        /** True when the press reached the service; false (logged) when it could not even start. */
+        fun press(context: Context, what: String): Boolean {
+            return try {
                 val i = Intent(context, MediaNowService::class.java)
                     .setAction(ACTION_PRESS)
                     .putExtra(EXTRA_WHAT, what)
                 context.startService(i)
-            } catch (_: Throwable) {
+                true
+            } catch (e: Throwable) {
+                Log.e(TAG, "media press '$what' could not reach the service", e)
+                false
             }
         }
 
@@ -196,6 +203,15 @@ class MediaNowService : NotificationListenerService() {
 
     @Suppress("DEPRECATION")
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        try {
+            onNotificationPostedInner(sbn)
+        } catch (e: Throwable) {
+            Log.e(TAG, "media notification handling failed", e)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun onNotificationPostedInner(sbn: StatusBarNotification?) {
         super.onNotificationPosted(sbn)
         if (sbn == null) return
         val pkg = sbn.packageName ?: return
@@ -222,6 +238,14 @@ class MediaNowService : NotificationListenerService() {
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
+        try {
+            onNotificationRemovedInner(sbn)
+        } catch (e: Throwable) {
+            Log.e(TAG, "media notification removal handling failed", e)
+        }
+    }
+
+    private fun onNotificationRemovedInner(sbn: StatusBarNotification?) {
         super.onNotificationRemoved(sbn)
         val pkg = sbn?.packageName ?: return
         synchronized(notificationMeta) {
@@ -235,38 +259,61 @@ class MediaNowService : NotificationListenerService() {
         when (intent?.action) {
             ACTION_PRESS -> {
                 val what = intent.getStringExtra(EXTRA_WHAT) ?: "toggle"
-                val viaCore = latest?.viaCore == true
-                val c = if (viaCore) null else controller
-                when (what) {
-                    "next" -> {
-                        if (c != null) {
-                            try { c.transportControls.skipToNext() } catch (_: Throwable) { coreAction("next") }
-                        } else coreAction("next")
-                    }
-                    "prev" -> {
-                        if (c != null) {
-                            try { c.transportControls.skipToPrevious() } catch (_: Throwable) { coreAction("previous") }
-                        } else coreAction("previous")
-                    }
-                    "toggle" -> {
-                        if (c != null) {
-                            val s = c.playbackState
-                            if (s != null && s.isActive) {
-                                if (s.state == PlaybackState.STATE_PLAYING) c.transportControls.pause()
-                                else c.transportControls.play()
-                            } else {
-                                coreAction(if (latest?.playing == true) "pause" else "play")
-                            }
-                        } else {
-                            coreAction(if (latest?.playing == true) "pause" else "play")
-                        }
-                    }
+                // A projected player's session can die between the tap and here; a dead binder
+                // must fall back to the core, never take the launcher process down with it.
+                try {
+                    pressNow(what)
+                } catch (e: Throwable) {
+                    Log.e(TAG, "media press '$what' failed; falling back to core", e)
+                    coreAction(when (what) {
+                        "next" -> "next"
+                        "prev" -> "previous"
+                        else -> if (latest?.playing == true) "pause" else "play"
+                    })
                 }
             }
             ACTION_REFRESH -> scheduleRefresh(0L)
             else -> scheduleRefresh(0L)
         }
         return START_STICKY
+    }
+
+    private fun pressNow(what: String) {
+        val viaCore = latest?.viaCore == true
+        val c = if (viaCore) null else controller
+        when (what) {
+            "next" -> {
+                if (c != null) {
+                    try { c.transportControls.skipToNext() } catch (e: Throwable) {
+                        Log.w(TAG, "skipToNext failed; falling back to core", e); coreAction("next")
+                    }
+                } else coreAction("next")
+            }
+            "prev" -> {
+                if (c != null) {
+                    try { c.transportControls.skipToPrevious() } catch (e: Throwable) {
+                        Log.w(TAG, "skipToPrevious failed; falling back to core", e); coreAction("previous")
+                    }
+                } else coreAction("previous")
+            }
+            "toggle" -> {
+                var sent = false
+                if (c != null) {
+                    try {
+                        val s = c.playbackState
+                        if (s != null && s.isActive) {
+                            if (s.state == PlaybackState.STATE_PLAYING) c.transportControls.pause()
+                            else c.transportControls.play()
+                            sent = true
+                        }
+                    } catch (e: Throwable) {
+                        Log.w(TAG, "play/pause on the local session failed; falling back to core", e)
+                    }
+                }
+                if (!sent) coreAction(if (latest?.playing == true) "pause" else "play")
+            }
+            else -> Log.w(TAG, "unknown media press '$what'")
+        }
     }
 
     private fun coreAction(action: String) {
@@ -284,8 +331,12 @@ class MediaNowService : NotificationListenerService() {
                 val bytes = body.toByteArray(Charsets.UTF_8)
                 conn.setFixedLengthStreamingMode(bytes.size)
                 conn.outputStream.use { it.write(bytes) }
-                try { conn.responseCode } catch (_: Throwable) {}
-            } catch (_: Throwable) {
+                val code = try { conn.responseCode } catch (e: Throwable) {
+                    Log.w(TAG, "core media '$action' gave no response", e); -1
+                }
+                if (code !in 200..299) Log.w(TAG, "core media '$action' answered HTTP $code")
+            } catch (e: Throwable) {
+                Log.w(TAG, "core media '$action' failed", e)
             } finally {
                 try { conn?.disconnect() } catch (_: Throwable) {}
             }
@@ -342,6 +393,16 @@ class MediaNowService : NotificationListenerService() {
     }
 
     private fun refreshNow() {
+        // A refresh runs right after a press (the player reposts its notification and state);
+        // a bad session or notification must log and skip, not kill the launcher.
+        try {
+            refreshNowInner()
+        } catch (e: Throwable) {
+            Log.e(TAG, "media refresh failed", e)
+        }
+    }
+
+    private fun refreshNowInner() {
         val sessions = try {
             sessionManager.getActiveSessions(ComponentName(this, MediaNowService::class.java))
         } catch (_: Throwable) {
