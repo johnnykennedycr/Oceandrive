@@ -91,11 +91,12 @@ class CardScaleTest {
 
     @Test
     fun eachKindsTallBase() {
-        // the span each kind's tall (LARGE) arrangement is drawn for at 1: its default width (three columns at least),
-        // three rows. A kind whose largest card is three rows tall never grows; tiles and lists of keys have no tall card.
+        // the span each kind's tall (LARGE) arrangement is drawn for at 1: its default span (three columns and three
+        // rows at least). A kind whose largest card is three rows tall never grows; tiles and lists of keys have no tall card.
         val tall = mapOf(
             "battery" to GlassSpan(5, 3), "charging" to GlassSpan(7, 3), "trip" to GlassSpan(5, 3), "drive" to GlassSpan(4, 3),
             "dynamics" to GlassSpan(3, 3), "roadsense" to GlassSpan(3, 3), "power" to GlassSpan(3, 3), "controls" to GlassSpan(5, 3),
+            "drivepanel" to GlassSpan(6, 4),
             "climate" to GlassSpan(3, 3), "weather" to GlassSpan(4, 3), "clock" to GlassSpan(6, 3), "music" to GlassSpan(3, 3),
             "phone" to GlassSpan(3, 3), "places" to GlassSpan(3, 3), "departure" to GlassSpan(3, 3), "sentry" to GlassSpan(4, 3),
             "speed" to GlassSpan(3, 3), "session" to GlassSpan(7, 3), "wait" to GlassSpan(5, 3), "target" to GlassSpan(5, 3),
