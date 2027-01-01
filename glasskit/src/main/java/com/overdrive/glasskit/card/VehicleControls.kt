@@ -1036,3 +1036,134 @@ internal class CarDiagram {
         private val DOORS = floatArrayOf(29f, 66f, 48f, -1f, 111f, 66f, 48f, 1f, 29f, 118f, 44f, -1f, 111f, 118f, 44f, 1f)
     }
 }
+
+// ── The Drive panel (speed, live kW and the body keys) ──────────────────────────────────────
+
+/**
+ * Drive panel: the speed now, large, the pack's live kW signed (consumption positive, regen or
+ * charging negative) beside it, and the three body keys under them — lock, boot and windows. It
+ * takes the home hero's place: the figures come from the live samples while driving and from the
+ * summary while parked or charging, and the keys are [CtlFace]'s, so they rest out of P, confirm
+ * against the car and say so when a command did not happen.
+ */
+class DrivePanelFace(ctx: Context) : CtlFace(ctx) {
+    override val parts = GlassDataSource.CONTROLS or GlassDataSource.CAR or GlassDataSource.POWER
+    override val labelRes = R.string.glass_card_drive_panel
+
+    private val order = intArrayOf(LOCK, BOOT, WINDOWS)
+    private var look = Look.STACK
+    private val speed = CardTxt(4)
+    private val power = CardTxt(6)
+    private val kwP = textPaint()
+    private var unitText = "km/h"
+    private var miles = false
+    private var kmhNow = Float.NaN
+    private var kwNow = Float.NaN
+    private var shownKmh = Int.MIN_VALUE - 1
+    private var shownKw = Int.MIN_VALUE - 1
+    private var bigSize = 72f
+    private var speedBase = 0f
+    private var kwBase = 0f
+
+    override fun idOf(k: Key) = k.kind
+
+    override fun usedKinds() = order
+
+    override fun hasData(data: GlassDataSource) = true
+
+    override fun layout() {
+        clearRegions()
+        val innerW = w - pad * 2
+        val top = if (compact) padY else padY + headerH(false) + 10f * u
+        // the keys keep a usable height; the figures take what is left above them
+        val keysH = if (compact) h - padY * 2 else min(120f * u, max(64f * u, (h - top - padY) * .34f))
+        val keysTop = h - padY - keysH
+        val gap = 10f * u
+        val kw = (innerW - gap * (order.size - 1)) / order.size
+        for ((i, kind) in order.withIndex()) {
+            val key = keys[kind]
+            val l = pad + i * (kw + gap)
+            key.rect.set(l, keysTop, l + kw, keysTop + keysH)
+            region(kind, key.rect)
+        }
+        look = lookFor(kw, keysH)
+        val figH = keysTop - top
+        bigSize = if (compact) min(44f, figH / u * .8f) else min(120f, max(40f, figH / u * .72f))
+        bigType(bigSize)
+        type(kwP, SEMIBOLD, if (compact) 16f else 24f)
+        speedBase = top + bigSize * u * .88f
+        kwBase = speedBase
+        shownKmh = Int.MIN_VALUE - 1
+        format()
+        refresh(instant = true)
+        laidOut()
+    }
+
+    override fun bind(data: GlassDataSource, parts: Int): Boolean {
+        val m = data.card(CardKeys.MOTION)
+        val newMiles = m?.miles == true
+        var changed = false
+        if (newMiles != miles) {
+            miles = newMiles
+            unitText = com.overdrive.app.overlay.glass.GlassUnits.speedUnit(miles)
+            shownKmh = Int.MIN_VALUE - 1
+            changed = format()
+        }
+        if (read(data)) {
+            refresh()
+            changed = true
+        }
+        return changed
+    }
+
+    override fun sample(uptimeMs: Long, kmh: Float, kw: Float): Boolean {
+        kmhNow = kmh
+        kwNow = kw
+        return format()
+    }
+
+    private fun format(): Boolean {
+        val sp = if (kmhNow.isNaN()) Int.MIN_VALUE
+            else com.overdrive.app.overlay.glass.GlassUnits.speed(kmhNow, miles).let { kotlin.math.round(it).toInt() }
+        val k = if (kwNow.isNaN()) Int.MIN_VALUE else kotlin.math.round(kwNow).toInt()
+        if (sp == shownKmh && k == shownKw) return false
+        shownKmh = sp; shownKw = k
+        speed.clear(); if (sp == Int.MIN_VALUE) speed.add('–') else speed.int(sp)
+        power.clear()
+        if (k == Int.MIN_VALUE) power.add('–') else { if (k > 0) power.add('+'); power.int(k) }
+        return true
+    }
+
+    override fun onTap(id: Int) {
+        if (id in order) press(keys[id])
+    }
+
+    override fun describe(): CharSequence =
+        labelText + " " + speed + " " + unitText + ", " + power + " kW" +
+            super.describe().removePrefix(labelText)
+
+    override fun draw(c: Canvas) {
+        val nowMs = SystemClock.uptimeMillis()
+        if (!compact) drawLabel(c, false)
+        val right = drawBig(c, pad, speedBase, speed, unitText)
+        kwP.color = when {
+            shownKw == Int.MIN_VALUE || shownKw == 0 -> t.ink2
+            shownKw < 0 -> t.regen
+            else -> t.accent
+        }
+        val kwTextW = power.width(kwP) + 5f * u + kwP.measureText(KW)
+        val kwX = max(right + 24f * u, w - pad - kwTextW)
+        if (kwX + kwTextW <= w - pad + 1f) {
+            power.draw(c, kwX, kwBase, kwP)
+            c.drawText(KW, kwX + power.width(kwP) + 5f * u, kwBase, kwP)
+        }
+        for (kind in order) {
+            val k = keys[kind]
+            drawKey(c, k, k.rect, look, nowMs)
+        }
+    }
+
+    private companion object {
+        const val KW = "kW"
+    }
+}

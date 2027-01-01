@@ -99,6 +99,7 @@ class OceanLauncherActivity : Activity(), BarHost {
     private lateinit var topStrip: LinearLayout
     private lateinit var homeArea: FrameLayout
     private lateinit var grid: LauncherGridView
+    private var carBackdrop: CarHeroView? = null
     private lateinit var bar: LauncherBar
     private lateinit var editBar: EditBar
 
@@ -330,6 +331,8 @@ class OceanLauncherActivity : Activity(), BarHost {
                 if (v is CarHeroView) v.destroy()
             }
         }
+        carBackdrop?.destroy()
+        carBackdrop = null
         if (::host.isInitialized) host.release()
         paneController?.destroy()
         (application as OceanLauncherApp).systemBar.setOverlayStateListener(null)
@@ -755,6 +758,7 @@ class OceanLauncherActivity : Activity(), BarHost {
             DriveMode.CHARGING -> "charging"
             else -> "park"
         }
+        updateCarBackdrop(l, heroMode, model, paint, s, summary)
         for ((_, v) in grid.childViews()) {
             if (v is CarHeroView) {
                 v.prefsTyreUnit = cfg.tyreUnit
@@ -766,6 +770,46 @@ class OceanLauncherActivity : Activity(), BarHost {
                 v.setPalette(l)
             }
         }
+    }
+
+    /**
+     * The optional blurred 3D car behind the home cards: the hero rendered at a third of the
+     * home's size and scaled back up, which is the blur — no per-frame blur cost on this
+     * head unit, and the WebView itself renders fewer pixels. It never takes touches.
+     */
+    private fun updateCarBackdrop(l: ResolvedLook, heroMode: String, model: String?, paint: Int,
+                                  s: VehicleSnapshot?, summary: org.json.JSONObject?) {
+        if (!cfg.car3dBackdrop) {
+            carBackdrop?.let { homeArea.removeView(it); it.destroy() }
+            carBackdrop = null
+            return
+        }
+        val hero = carBackdrop ?: CarHeroView(this).also { v ->
+            v.setChipsVisible(false)
+            v.isClickable = false
+            v.isFocusable = false
+            v.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            v.alpha = 0.5f
+            homeArea.addView(v, 0, FrameLayout.LayoutParams(1, 1, android.view.Gravity.CENTER))
+            carBackdrop = v
+        }
+        val w = homeArea.width
+        val h = homeArea.height
+        if (w > 0 && h > 0) {
+            val lp = hero.layoutParams as FrameLayout.LayoutParams
+            val tw = (w / 3).coerceAtLeast(1)
+            val th = (h / 3).coerceAtLeast(1)
+            if (lp.width != tw || lp.height != th) {
+                lp.width = tw; lp.height = th
+                hero.layoutParams = lp
+            }
+            hero.scaleX = 3f
+            hero.scaleY = 3f
+        }
+        hero.setLook(l, cfg.liveCar, cfg.car3dMax)
+        hero.setMode(heroMode)
+        hero.setVehicle(model, paint, s, summary)
+        hero.setSteering(steerNorm)
     }
 
     private fun updateBar() {

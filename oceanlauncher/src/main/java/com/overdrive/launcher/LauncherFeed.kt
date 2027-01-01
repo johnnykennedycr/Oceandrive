@@ -166,6 +166,12 @@ class LauncherFeed(private val board: GlassDataBoard, private val phone: PhoneDa
         board.offline = false
         board.readingsAtMs = atMs
         rebuildCards()
+        // Parked or charging there is no live poll: the Drive panel's figures ride this summary
+        // cadence instead (snapshot speed, summary pack kW, signed), never a new poll.
+        if (mode != DriveMode.DRIVE) {
+            val kmh = lastSnapshot?.speedKmh?.takeIf { !it.isNaN() } ?: Float.NaN
+            board.sample(SystemClock.uptimeMillis(), kmh, summaryPowerKw ?: Float.NaN)
+        }
         if (envPlace != oldPlace || weather == null) {
             rebuildWeather()
             board.publish()

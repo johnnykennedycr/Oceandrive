@@ -248,6 +248,10 @@ class CustomiseOverlay(
             applyConfig({ it.copy(liquidGlass = on) })
             select(section)
         })
+        body.addView(SwitchRow(context, "Carro 3D atrás dos cards", "O modelo 3D do carro no meio da Home, atrás dos widgets e desfocado. Desligado por padrão; ligar não muda o layout nem os toques.", cfg.car3dBackdrop, look) { on ->
+            applyConfig({ it.copy(car3dBackdrop = on) })
+            select(section)
+        })
         sectionTitle("Tema")
         horizontalCards(listOf(
             Triple("Glass", "Noite e dia · padrão", cfg.theme == ThemeChoice.GLASS),
@@ -661,7 +665,7 @@ class CustomiseOverlay(
         "clock" to "Relógio", "music" to "Música", "phone" to "Telefone", "places" to "Para onde", "departure" to "Próxima partida",
         "sentry" to "Sentry", "speed" to "Velocidade", "session" to "Sessão de carga", "wait" to "Enquanto espera",
         "target" to "Alvo de carga", "lock" to "Trava", "trunk" to "Porta-malas", "windows" to "Vidros",
-        "findcar" to "Encontrar carro", "tyres" to "Pneus"
+        "findcar" to "Encontrar carro", "tyres" to "Pneus", "drivepanel" to "Direção (velocidade, kW e botões)"
     )
 
     private fun buildWidgets() {

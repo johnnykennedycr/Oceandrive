@@ -307,22 +307,36 @@ data class FamilyDoc(
 data class LayoutDoc(
     val glass: FamilyDoc,
     val clear: FamilyDoc,
-    val nextId: Int = 1
+    val nextId: Int = 1,
+    /** The 3D hero gave its home place to the Drive panel once; re-adding it by hand sticks. */
+    val heroToDrive: Boolean = true
 ) {
     fun family(f: Family): FamilyDoc = if (f == Family.CLEAR) clear else glass
     fun withFamily(f: Family, doc: FamilyDoc): LayoutDoc =
         if (f == Family.CLEAR) copy(clear = doc) else copy(glass = doc)
     fun toJson(): JSONObject = JSONObject()
         .put("v", 4).put("glass", glass.toJson()).put("clear", clear.toJson())
-        .put("migratedV1", true).put("next", nextId)
+        .put("migratedV1", true).put("next", nextId).put("heroToDrive", heroToDrive)
     companion object {
         fun fromJson(o: JSONObject?): LayoutDoc {
             if (o == null) return LayoutDoc(FamilyDoc.fromJson(null, Family.GLASS), FamilyDoc.fromJson(null, Family.CLEAR))
-            return LayoutDoc(
-                FamilyDoc.fromJson(o.optJSONObject("glass"), Family.GLASS),
-                FamilyDoc.fromJson(o.optJSONObject("clear"), Family.CLEAR),
-                o.optInt("next", 1).coerceAtLeast(1)
-            )
+            val migrated = o.optBoolean("heroToDrive", false)
+            fun fam(f: Family): FamilyDoc {
+                val doc = FamilyDoc.fromJson(o.optJSONObject(if (f == Family.CLEAR) "clear" else "glass"), f)
+                return if (migrated) doc else doc.copy(
+                    active = heroToDrive(doc.active),
+                    saved = doc.saved.map { it.copy(set = heroToDrive(it.set)) }
+                )
+            }
+            return LayoutDoc(fam(Family.GLASS), fam(Family.CLEAR), o.optInt("next", 1).coerceAtLeast(1), heroToDrive = true)
+        }
+
+        /** Every 3D hero/scene placement becomes the Drive panel in the same cells. */
+        private fun heroToDrive(set: LayoutSet): LayoutSet {
+            fun layout(l: Layout) = l.copy(items = l.items.map {
+                if (it.isHero) it.copy(ref = "drivepanel") else it
+            })
+            return LayoutSet(layout(set.park), layout(set.drive), layout(set.charging))
         }
     }
 }
@@ -399,7 +413,7 @@ object Presets {
 
     // placement helpers matching the recovered preset coordinates
     private fun studioPark() = layout(
-        p("p1", "@hero", 0, 0, 8, 4),
+        p("p1", "drivepanel", 0, 0, 8, 4),
         p("p2", "battery", 8, 0, 4, 2),
         p("p3", "climate", 8, 2, 2, 2),
         p("p4", "music", 10, 2, 2, 2),
@@ -411,7 +425,7 @@ object Presets {
 
     private fun studioDrive() = layout(
         p("p1", "@pane:0", 0, 0, 8, 6),
-        p("p2", "@scene", 8, 0, 4, 4),
+        p("p2", "drivepanel", 8, 0, 4, 4),
         p("p3", "speed", 8, 4, 2, 2),
         p("p4", "power", 10, 4, 2, 2),
         cols = T_STUDIO_DRIVE_C, rows = T_STUDIO_DRIVE_R
@@ -419,7 +433,7 @@ object Presets {
 
     private fun studioCharge() = layout(
         p("p1", "charging", 0, 0, 8, 2),
-        p("p2", "@hero", 0, 2, 8, 2),
+        p("p2", "drivepanel", 0, 2, 8, 2),
         p("p3", "session", 0, 4, 8, 2),
         p("p4", "music", 8, 0, 4, 2),
         p("p5", "wait", 8, 2, 4, 2),
@@ -428,7 +442,7 @@ object Presets {
     )
 
     private fun focusPark() = layout(
-        p("p1", "@hero", 0, 0, 8, 6),
+        p("p1", "drivepanel", 0, 0, 8, 6),
         p("p2", "battery", 8, 0, 4, 2),
         p("p3", "climate", 8, 2, 4, 2),
         p("p4", "music", 8, 4, 4, 2),
@@ -436,7 +450,7 @@ object Presets {
     )
 
     private fun focusDrive() = layout(
-        p("p1", "@scene", 0, 0, 7, 6),
+        p("p1", "drivepanel", 0, 0, 7, 6),
         p("p2", "@pane:0", 7, 0, 5, 4),
         p("p3", "speed", 7, 4, 2, 2),
         p("p4", "power", 9, 4, 3, 2),
@@ -444,7 +458,7 @@ object Presets {
     )
 
     private fun focusCharge() = layout(
-        p("p1", "@hero", 0, 0, 8, 4),
+        p("p1", "drivepanel", 0, 0, 8, 4),
         p("p2", "charging", 0, 4, 8, 2),
         p("p3", "music", 8, 0, 4, 2),
         p("p4", "target", 8, 2, 4, 2),
@@ -468,7 +482,7 @@ object Presets {
     )
 
     private fun mediaPark() = layout(
-        p("p1", "@hero", 0, 0, 6, 4), p("p2", "music", 6, 0, 6, 4),
+        p("p1", "drivepanel", 0, 0, 6, 4), p("p2", "music", 6, 0, 6, 4),
         p("p3", "battery", 0, 4, 4, 2), p("p4", "climate", 4, 4, 4, 2), p("p5", "departure", 8, 4, 4, 2)
     )
 
@@ -483,7 +497,7 @@ object Presets {
     )
 
     private fun minimalPark() = layout(
-        p("p1", "@hero", 0, 0, 12, 4), p("p2", "battery", 0, 4, 6, 2), p("p3", "climate", 6, 4, 6, 2)
+        p("p1", "drivepanel", 0, 0, 12, 4), p("p2", "battery", 0, 4, 6, 2), p("p3", "climate", 6, 4, 6, 2)
     )
 
     private fun minimalDrive() = layout(
@@ -491,7 +505,7 @@ object Presets {
     )
 
     private fun minimalCharge() = layout(
-        p("p1", "@hero", 0, 0, 12, 4), p("p2", "charging", 0, 4, 12, 2)
+        p("p1", "drivepanel", 0, 0, 12, 4), p("p2", "charging", 0, 4, 12, 2)
     )
 
     private fun showcasePark() = layout(
@@ -508,18 +522,18 @@ object Presets {
     )
 
     private fun clearPark() = layout(
-        p("p1", "@hero", 0, 0, 6, 6), p("p2", "climate", 6, 0, 3, 2), p("p3", "battery", 9, 0, 3, 2),
+        p("p1", "drivepanel", 0, 0, 6, 6), p("p2", "climate", 6, 0, 3, 2), p("p3", "battery", 9, 0, 3, 2),
         p("p4", "music", 6, 2, 6, 2), p("p5", "sentry", 6, 4, 3, 2), p("p6", "departure", 9, 4, 3, 2),
         cols = T_CLEAR_C, rows = T_CLEAR_R
     )
 
     private fun clearDrive() = layout(
-        p("p1", "@scene", 0, 0, 6, 6), p("p2", "@pane:0", 6, 0, 6, 5), p("p3", "music", 6, 5, 6, 1),
+        p("p1", "drivepanel", 0, 0, 6, 6), p("p2", "@pane:0", 6, 0, 6, 5), p("p3", "music", 6, 5, 6, 1),
         cols = T_CLEAR_C, rows = T_CLEAR_R
     )
 
     private fun clearCharge() = layout(
-        p("p1", "@hero", 0, 0, 6, 6), p("p2", "charging", 6, 0, 6, 2), p("p3", "music", 6, 2, 3, 2),
+        p("p1", "drivepanel", 0, 0, 6, 6), p("p2", "charging", 6, 0, 6, 2), p("p3", "music", 6, 2, 3, 2),
         p("p4", "target", 9, 2, 3, 2), p("p5", "session", 6, 4, 6, 2),
         cols = T_CLEAR_C, rows = T_CLEAR_R
     )
@@ -539,34 +553,34 @@ object Presets {
     )
 
     private fun clearMapPark() = layout(
-        p("p1", "@hero", 0, 0, 6, 6), p("p2", "battery", 6, 0, 6, 2),
+        p("p1", "drivepanel", 0, 0, 6, 6), p("p2", "battery", 6, 0, 6, 2),
         p("p3", "climate", 6, 2, 6, 2), p("p4", "music", 6, 4, 6, 2),
         cols = T_CLEAR_C, rows = T_CLEAR_R
     )
 
     private fun clearMapDrive() = layout(
-        p("p1", "@pane:0", 0, 0, 7, 6, cfg("com.overdrive.app.map")), p("p2", "@scene", 7, 0, 5, 6),
+        p("p1", "@pane:0", 0, 0, 7, 6, cfg("com.overdrive.app.map")), p("p2", "drivepanel", 7, 0, 5, 6),
         cols = T_CLEAR_C, rows = T_CLEAR_R
     )
 
     private fun clearMapCharge() = layout(
-        p("p1", "@hero", 0, 0, 6, 6), p("p2", "charging", 6, 0, 6, 3), p("p3", "session", 6, 3, 6, 3),
+        p("p1", "drivepanel", 0, 0, 6, 6), p("p2", "charging", 6, 0, 6, 3), p("p3", "session", 6, 3, 6, 3),
         cols = T_CLEAR_C, rows = T_CLEAR_R
     )
 
     val GLASS_PRESETS: List<Preset> = listOf(
-        Preset("studio", Family.GLASS, "Studio", "O carro na plataforma giratória, todos os cartões", LayoutSet(studioPark(), studioDrive(), studioCharge())),
-        Preset("focus", Family.GLASS, "Focus", "Um carro maior, só o essencial", LayoutSet(focusPark(), focusDrive(), focusCharge())),
+        Preset("studio", Family.GLASS, "Studio", "Direção e botões do carro, todos os cartões", LayoutSet(studioPark(), studioDrive(), studioCharge())),
+        Preset("focus", Family.GLASS, "Focus", "Direção maior, só o essencial", LayoutSet(focusPark(), focusDrive(), focusCharge())),
         Preset("dashboard", Family.GLASS, "Dashboard", "Sem carro, todos os cartões", LayoutSet(dashboardPark(), dashboardDrive(), dashboardCharge())),
         Preset("media", Family.GLASS, "Media", "Música em primeiro plano", LayoutSet(mediaPark(), mediaDrive(), mediaCharge())),
-        Preset("minimal", Family.GLASS, "Minimal", "O carro e dois cartões", LayoutSet(minimalPark(), minimalDrive(), minimalCharge())),
+        Preset("minimal", Family.GLASS, "Minimal", "Direção e dois cartões", LayoutSet(minimalPark(), minimalDrive(), minimalCharge())),
         Preset("showcase", Family.GLASS, "Showcase", "Seu papel de parede em primeiro plano: relógio grande e três cartões", LayoutSet(showcasePark(), showcaseDrive(), showcaseCharge())),
     )
 
     val CLEAR_PRESETS: List<Preset> = listOf(
-        Preset("clear", Family.CLEAR, "Clear", "O carro na plataforma giratória, visual limpo", LayoutSet(clearPark(), clearDrive(), clearCharge())),
+        Preset("clear", Family.CLEAR, "Clear", "Direção e botões do carro, visual limpo", LayoutSet(clearPark(), clearDrive(), clearCharge())),
         Preset("clear-cards", Family.CLEAR, "Clear Cards", "Cartões grandes e simples", LayoutSet(clearCardsPark(), clearCardsDrive(), clearCardsCharge())),
-        Preset("clear-map", Family.CLEAR, "Clear Map", "O mapa na frente, o carro ao lado", LayoutSet(clearMapPark(), clearMapDrive(), clearMapCharge())),
+        Preset("clear-map", Family.CLEAR, "Clear Map", "O mapa na frente, a direção ao lado", LayoutSet(clearMapPark(), clearMapDrive(), clearMapCharge())),
     )
 
     val ALL: List<Preset> = GLASS_PRESETS + CLEAR_PRESETS
@@ -603,6 +617,8 @@ data class LookConfig(
     val reduceMotion: Boolean = false,
     val liveCar: Boolean = true,
     val car3dMax: Boolean = true,
+    /** The 3D car blurred behind the home cards, centred (off unless switched on in Tema e cores). */
+    val car3dBackdrop: Boolean = false,
     val weatherSkyDriving: Boolean = true,
     val driveDim: Float = 0.35f,
     val idleFade: String = "10s",
@@ -724,6 +740,7 @@ class LauncherPrefs(context: Context) {
             reduceMotion = shell.getBoolean("reduce_motion", false),
             liveCar = shell.getBoolean("live_car", true),
             car3dMax = shell.getBoolean("car3d_max", true),
+            car3dBackdrop = shell.getBoolean("car3d_backdrop", false),
             weatherSkyDriving = shell.getBoolean("weather_sky_driving", true),
             driveDim = shell.getFloat("drive_dim", 0.35f).coerceIn(0f, 0.6f),
             idleFade = if (idle == "off" || idle == "30s") idle else "10s",
@@ -761,6 +778,7 @@ class LauncherPrefs(context: Context) {
             .putBoolean("reduce_motion", c.reduceMotion)
             .putBoolean("live_car", c.liveCar)
             .putBoolean("car3d_max", c.car3dMax)
+            .putBoolean("car3d_backdrop", c.car3dBackdrop)
             .putBoolean("weather_sky_driving", c.weatherSkyDriving)
             .putFloat("drive_dim", c.driveDim)
             .putString("idle_fade", c.idleFade)

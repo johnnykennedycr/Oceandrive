@@ -347,7 +347,7 @@ class CarHeroView(context: Context) : FrameLayout(context) {
                     }
                 }
                 val suffix = when (unit) { "psi" -> " psi"; "kpa" -> " kPa"; else -> " bar" }
-                val tyresVisible = if (kpa.any { it > 0 && it != VehicleSnapshot.UNKNOWN }) View.VISIBLE else View.GONE
+                val tyresVisible = if (chipsVisible && kpa.any { it > 0 && it != VehicleSnapshot.UNKNOWN }) View.VISIBLE else View.GONE
                 if (tyresLeft.visibility != tyresVisible) tyresLeft.visibility = tyresVisible
                 if (tyresRight.visibility != tyresVisible) tyresRight.visibility = tyresVisible
                 val leftText = "FL ${fmt(kpa.getOrElse(0) { -1 })} · FR ${fmt(kpa.getOrElse(1) { -1 })}$suffix"
@@ -360,6 +360,17 @@ class CarHeroView(context: Context) : FrameLayout(context) {
     }
 
     var prefsTyreUnit: String? = null
+
+    private var chipsVisible = true
+
+    /** The backdrop use: no status chips over the blurred car. */
+    fun setChipsVisible(visible: Boolean) {
+        chipsVisible = visible
+        val v = if (visible) View.VISIBLE else View.GONE
+        lockChip.visibility = v
+        mirrorChip.visibility = v
+        if (!visible) { tyresLeft.visibility = View.GONE; tyresRight.visibility = View.GONE }
+    }
 
     private fun summaryLocked(summary: JSONObject?): Boolean? {
         val st = summary?.optJSONObject("state") ?: return null

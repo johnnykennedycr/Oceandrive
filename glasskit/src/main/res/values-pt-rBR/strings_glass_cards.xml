@@ -21,6 +21,7 @@
     <string name="glass_card_roadsense">RoadSense</string>
     <string name="glass_card_power">Potência</string>
     <string name="glass_card_controls">Controles do veículo</string>
+    <string name="glass_card_drive_panel">Direção</string>
     <string name="glass_card_shortcuts">Atalhos</string>
     <string name="glass_card_seats">Posições dos bancos</string>
     <string name="glass_card_climate">Clima</string>

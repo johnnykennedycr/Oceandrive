@@ -75,6 +75,8 @@ object CardCatalog {
         Kind("power", R.string.glass_card_power, Group.GLASS, ALL_SHAPES, span(3, 2), styles = BARE, face = ::PowerFace),
         // small (a 2×2 square), medium (a card) and large (the car from above beside the keys), and a strip
         Kind("controls", R.string.glass_card_controls, Group.GLASS, NO_PILL, span(5, 2), maxRows = 4, face = ::ControlsFace),
+        // the home hero's replacement: speed and live kW over the lock, boot and windows keys
+        Kind("drivepanel", R.string.glass_card_drive_panel, Group.NEW, NO_PILL, span(6, 4), maxRows = 6, face = ::DrivePanelFace),
         Kind("shortcuts", R.string.glass_card_shortcuts, Group.GLASS, setOf(GlassShape.PILL, GlassShape.STRIP, GlassShape.SQUARE, GlassShape.CARD), span(3, 2), maxRows = 3, face = ::ShortcutsFace),
         Kind("seats", R.string.glass_card_seats, Group.GLASS, setOf(GlassShape.STRIP, GlassShape.SQUARE, GlassShape.CARD), span(3, 2), maxRows = 3, face = ::SeatsFace),
         // the grid's own

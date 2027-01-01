@@ -122,7 +122,7 @@ class EditBar(
             "clock" to "Relógio", "music" to "Música", "phone" to "Telefone", "places" to "Para onde", "departure" to "Próxima partida",
             "sentry" to "Sentry", "speed" to "Velocidade", "session" to "Sessão de carga", "wait" to "Enquanto espera",
             "target" to "Alvo de carga", "lock" to "Trava", "trunk" to "Porta-malas", "windows" to "Vidros",
-            "findcar" to "Encontrar carro", "tyres" to "Pneus"
+            "findcar" to "Encontrar carro", "tyres" to "Pneus", "drivepanel" to "Direção (velocidade, kW e botões)"
         )
         fun widgetName(ref: String): String = NAMES[ref] ?: when {
             ref.startsWith("@pane:") -> "Painel de app"
