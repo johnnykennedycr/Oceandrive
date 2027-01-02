@@ -168,16 +168,36 @@ class LauncherFeed(private val board: GlassDataBoard, private val phone: PhoneDa
         rebuildCards()
         // Parked or charging there is no live poll: the Drive panel's figures ride this summary
         // cadence instead (snapshot speed, summary pack kW, signed), never a new poll.
-        if (mode != DriveMode.DRIVE) {
-            val kmh = lastSnapshot?.speedKmh?.takeIf { !it.isNaN() } ?: Float.NaN
-            board.sample(SystemClock.uptimeMillis(), kmh, summaryPowerKw ?: Float.NaN)
-        }
+        if (mode != DriveMode.DRIVE) sampleParked()
         if (envPlace != oldPlace || weather == null) {
             rebuildWeather()
             board.publish()
         }
         updateMode()
         onSummaryChanged?.invoke(json)
+    }
+
+    /** Parked/charging figures for the Drive panel, from the snapshot and summary already held. */
+    private fun sampleParked() {
+        val s = lastSnapshot
+        val kmh = s?.speedKmh?.takeIf { !it.isNaN() }
+            ?: if (s?.gear == VehicleSnapshot.GEAR_P) 0f else Float.NaN
+        board.sample(SystemClock.uptimeMillis(), kmh, summaryPowerKw ?: Float.NaN)
+    }
+
+    /**
+     * A summary poll answered "unchanged": core is alive and the readings held are still the
+     * current ones, so live/offline must clear and the parked figures must be re-fed. Returning
+     * early here left the board offline forever after three failed polls (every car command
+     * refused as "Waiting for OverDrive…") and the Drive panel on dashes while parked.
+     */
+    fun applySummaryUnchanged(atMs: Long = System.currentTimeMillis()) {
+        online = true
+        board.live = true
+        board.offline = false
+        board.readingsAtMs = atMs
+        if (mode != DriveMode.DRIVE) sampleParked()
+        board.publish()
     }
 
     fun markOffline() {

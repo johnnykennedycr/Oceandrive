@@ -239,4 +239,8 @@
     <string name="glass_card_wind_nw">NO</string>
     <string name="glass_card_my_widget">Meu widget</string>
     <string name="glass_card_widget_missing">Este widget não está disponível</string>
+    <string name="glass_card_waiting_core">Aguardando o OverDrive…</string>
+    <string name="glass_card_waiting_short">Aguardando…</string>
+    <string name="glass_card_as_of">Às %1$s</string>
+    <string name="glass_card_clock">Relógio</string>
 </resources>

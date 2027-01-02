@@ -632,7 +632,9 @@ data class LookConfig(
     val tyreUnit: String = "bar",
     val textScale: Float = 1f,
     val weatherClockMain: Boolean = true,
-    val clusterFollowsDayNight: Boolean = true
+    val clusterFollowsDayNight: Boolean = true,
+    /** Pause a media session that autoplays as the home wakes (off unless switched on). */
+    val pauseMediaOnWake: Boolean = false
 ) {
     fun wallpaperFor(mode: DriveMode): WallpaperChoice =
         if (wallpaperPerMode) wallpapers[mode] ?: wallpaperAll else wallpaperAll
@@ -750,7 +752,8 @@ class LauncherPrefs(context: Context) {
             tyreUnit = shell.getString("tyre_unit", "bar") ?: "bar",
             textScale = shell.getFloat("text_scale", 1f).coerceIn(1f, 1.25f),
             weatherClockMain = shell.getBoolean("weather_clock_main", true),
-            clusterFollowsDayNight = shell.getBoolean("cluster_follows_day_night", true)
+            clusterFollowsDayNight = shell.getBoolean("cluster_follows_day_night", true),
+            pauseMediaOnWake = shell.getBoolean("pause_media_on_wake", false)
         )
     }
 
@@ -791,6 +794,7 @@ class LauncherPrefs(context: Context) {
             .putFloat("text_scale", c.textScale)
             .putBoolean("weather_clock_main", c.weatherClockMain)
             .putBoolean("cluster_follows_day_night", c.clusterFollowsDayNight)
+            .putBoolean("pause_media_on_wake", c.pauseMediaOnWake)
         for (m in DriveMode.entries) {
             c.wallpapers[m]?.let { e.putString("wallpaper_${m.wire}", it.wire) }
             c.photos[m]?.let { e.putString("wallpaper_photo_${m.wire}", it) }

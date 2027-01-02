@@ -252,6 +252,9 @@ class CustomiseOverlay(
             applyConfig({ it.copy(car3dBackdrop = on) })
             select(section)
         })
+        body.addView(SwitchRow(context, "Pausar som ao ligar", "A central retoma sozinha o último som salvo no carro ao acordar. Ligado, o Ocean pausa essa reprodução quando a Home abre; o play que você apertar depois funciona normal.", cfg.pauseMediaOnWake, look) { on ->
+            applyConfig({ it.copy(pauseMediaOnWake = on) })
+        })
         sectionTitle("Tema")
         horizontalCards(listOf(
             Triple("Glass", "Noite e dia · padrão", cfg.theme == ThemeChoice.GLASS),

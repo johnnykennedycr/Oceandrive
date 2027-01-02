@@ -286,8 +286,25 @@ class OceanLauncherActivity : Activity(), BarHost {
         } catch (_: Throwable) {}
         MediaNowService.requestRefresh(this)
         feed.applyMedia(MediaNowService.latest)
+        maybePauseMediaOnWake()
         handler.removeCallbacks(clockTick)
         handler.post(clockTick)
+    }
+
+    /**
+     * The head unit's own player resumes its last file by itself when the car wakes (the engine
+     * sound saved in the car, in the owner's case); nothing in Ocean sends that play. With the
+     * setting on, a session already playing as the home comes up is paused once, a few seconds
+     * in, so the wake-up autoplay does not keep looping. A play the driver asks for afterwards
+     * is untouched: this only runs on start, never on a tap.
+     */
+    private fun maybePauseMediaOnWake() {
+        if (!cfg.pauseMediaOnWake) return
+        handler.postDelayed({
+            if (isFinishing || isDestroyed || !homeInFront) return@postDelayed
+            val m = MediaNowService.latest
+            if (m?.playing == true) MediaNowService.press(this, "toggle")
+        }, 4_000L)
     }
 
     override fun onStop() {
@@ -545,12 +562,19 @@ class OceanLauncherActivity : Activity(), BarHost {
 
     private fun carIsNight(): Boolean {
         val s = feed.lastSnapshot
-        return feed.envIsNight ?: when (s?.night) {
+        // The snapshot's solar verdict first (it is the same GPS sun the core logs), then the
+        // car's light sensor, then the summary's env flag, then the clock. The env flag alone
+        // could hold a stale night over a bright morning.
+        return when (s?.night) {
             VehicleSnapshot.YES -> true
             VehicleSnapshot.NO -> false
-            else -> {
-                val h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-                h < 7 || h >= 19
+            else -> when (s?.lightLevel) {
+                1, 2 -> false
+                5 -> true
+                else -> feed.envIsNight ?: run {
+                    val h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+                    h < 7 || h >= 19
+                }
             }
         }
     }
@@ -2149,7 +2173,12 @@ class OceanLauncherActivity : Activity(), BarHost {
         val o = try { JSONObject(res.body) } catch (_: Throwable) { return }
         val unchanged = o.optBoolean("unchanged", false)
         if (o.has("v")) summaryV = o.optString("v", summaryV)
-        if (unchanged) return
+        if (unchanged) {
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) feed.applySummaryUnchanged()
+            }
+            return
+        }
         runOnUiThread {
             if (!isFinishing && !isDestroyed) {
                 feed.applySummary(o)
